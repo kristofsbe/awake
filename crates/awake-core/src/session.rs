@@ -147,6 +147,10 @@ pub enum EndRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub end: EndRequest,
+    /// A deadline (`For` or `Until`) combined with a process end (`Pid`, `App`,
+    /// `Command`): whichever comes first ends the session (SPEC §6.1; this is what lets
+    /// `--lid --no-sleep` watch a process).
+    pub deadline: Option<EndRequest>,
     pub display: DisplayPolicy,
     pub lid: LidMode,
     pub min_battery: Option<u8>,
@@ -158,6 +162,7 @@ impl Default for Request {
     fn default() -> Self {
         Request {
             end: EndRequest::Indefinite,
+            deadline: None,
             display: DisplayPolicy::MaySleep,
             lid: LidMode::Off,
             min_battery: None,
@@ -224,12 +229,21 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
         guards.max_secs = Some(m);
     }
 
-    // Requested length (for deadline-style ends) in seconds.
-    let requested: Option<u64> = match &req.end {
+    let deadline_secs = |e: &EndRequest| match e {
         EndRequest::For(s) => Some(*s),
         EndRequest::Until { wall_unix, .. } => Some(secs_to_wall(*wall_unix, now_wall_unix).max(1)),
         _ => None,
     };
+    if let Some(d) = &req.deadline {
+        if deadline_secs(d).is_none() {
+            return Err(Error::usage("the combined deadline must be -t or --until"));
+        }
+        if !matches!(req.end, EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_)) {
+            return Err(Error::usage("a deadline can only be combined with -w, --app or --"));
+        }
+    }
+    // Requested length (the deadline-style end, or the combined deadline) in seconds.
+    let requested: Option<u64> = deadline_secs(&req.end).or_else(|| req.deadline.as_ref().and_then(deadline_secs));
 
     if req.lid == LidMode::NoSleep && requested.is_none() {
         return Err(Error::usage(
@@ -292,7 +306,22 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
         return Err(Error::usage("-- needs a command"));
     }
 
-    let hard_deadline = guards.max_secs.map(|m| now.plus_secs(m));
+    let mut hard_deadline = guards.max_secs.map(|m| now.plus_secs(m));
+    let mut end_desc = end_desc;
+    let mut end_wall_unix = end_wall_unix;
+    if let (Some(d), Some(r)) = (&req.deadline, requested) {
+        let at = now.plus_secs(r);
+        hard_deadline = Some(hard_deadline.map_or(at, |h| h.min(at)));
+        end_wall_unix = Some(match d {
+            EndRequest::Until { wall_unix, .. } => *wall_unix,
+            _ => now_wall_unix + r,
+        });
+        let dd = match d {
+            EndRequest::Until { desc, .. } => desc.clone(),
+            _ => format!("at most {}", format_duration(r)),
+        };
+        end_desc = format!("{end_desc}, {dd}");
+    }
     let mut spec = SessionSpec {
         end,
         display: req.display,
@@ -386,5 +415,37 @@ mod tests {
         let s = build_spec(&r, MonoNs(0), 0).unwrap();
         assert_eq!(s.guards.min_battery_pct, Some(30));
         assert_eq!(s.guards.thermal_cutoff, Thermal::Heavy);
+    }
+
+    #[test]
+    fn c_with_process_end_needs_and_uses_the_deadline() {
+        let now = MonoNs::from_secs(1000);
+        let mut r = req(EndRequest::Pid(42), LidMode::NoSleep);
+        assert!(build_spec(&r, now, 0).is_err(), "C + -w without a deadline");
+        r.deadline = Some(EndRequest::For(3 * HOUR));
+        let s = build_spec(&r, now, 0).unwrap();
+        assert_eq!(s.end, EndCondition::Pid(42));
+        assert_eq!(s.effective_deadline(), Some(now.plus_secs(3 * HOUR)));
+        assert_eq!(s.end_wall_unix, Some(3 * HOUR));
+        assert_eq!(s.end_desc, "while PID 42 runs, at most 3h");
+        r.deadline = Some(EndRequest::For(30));
+        assert!(build_spec(&r, now, 0).is_err(), "C deadline under 1 min");
+        r.deadline = Some(EndRequest::For(13 * HOUR));
+        assert!(build_spec(&r, now, 0).is_err(), "over the lid cap");
+    }
+
+    #[test]
+    fn deadline_only_combines_with_process_ends() {
+        let now = MonoNs::from_secs(1000);
+        let mut r = req(EndRequest::For(60), LidMode::Off);
+        r.deadline = Some(EndRequest::For(120));
+        assert!(build_spec(&r, now, 0).is_err());
+        let mut r = req(EndRequest::App("Safari".into()), LidMode::Off);
+        r.deadline = Some(EndRequest::Pid(3));
+        assert!(build_spec(&r, now, 0).is_err());
+        r.deadline = Some(EndRequest::Until { wall_unix: 3600, desc: "until 01:00".into() });
+        let s = build_spec(&r, now, 0).unwrap();
+        assert_eq!(s.hard_deadline, Some(now.plus_secs(3600)));
+        assert_eq!(s.end_desc, "while Safari runs, until 01:00");
     }
 }

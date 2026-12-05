@@ -73,11 +73,12 @@ awake [run] [END] [DISPLAY] [LID] [GUARDS] [-q] [-- CMD ARGS...]
 | `-w, --pid PID` | while a process runs |
 | `--app NAME` | while a process with this name runs (exact `proc_name`, or the executable name for names over 31 bytes) |
 | `-- CMD ARGS…` | run a command and stay awake while it runs. Its stdio is inherited, signals are forwarded, and awake exits with the command's exit code |
+| `-t`/`--until` + `-w`/`--app`/`--` | one deadline plus one process end: whichever comes first (this is how `--lid --no-sleep` watches a process) |
 | (no end) | indefinitely (with `--lid`: up to the 12 h cap) |
 | `--display-off` | turn the display off now and stay awake |
 | `--display-on` | keep the display on too |
 | `--lid` | lid-closed mode B (turned off until P0 passes; needs `awake setup`) |
-| `--lid --no-sleep` | lid-closed mode C through `awaked` (needs `-t` or `--until`) |
+| `--lid --no-sleep` | lid-closed mode C through `awaked` (needs `-t` or `--until`, optionally with `-w`/`--app`/`--`) |
 | `--min-battery PCT` | battery floor (defaults: off without `--lid`, 20 % for B, 25 % for C; the daemon never goes below 10 %) |
 | `--thermal-cutoff heavy\|trapping` | thermal level that ends the session (defaults: trapping without `--lid`, heavy for B and C) |
 | `--max DURATION` | cap (lid modes: default 12 h, at most 24 h) |
@@ -108,6 +109,7 @@ awake -- cargo build --release       # stay awake while the build runs
 awake --app "Final Cut Pro"          # while an app runs
 awake start -t 2h && awake status    # background session
 awake --lid --no-sleep -t 3h         # lid closed, all sleep blocked, with guards
+awake --lid --no-sleep -t 3h -- ./render.sh   # lid closed while a job runs, 3 h at most
 ```
 
 ### Exit codes
@@ -136,8 +138,9 @@ awake --lid --no-sleep -t 3h         # lid closed, all sleep blocked, with guard
 
 Guards end lid sessions on low battery, high thermal pressure, or invalid or stale
 telemetry. A thermal trip also blocks new lid sessions for 5 min (the cooldown). When C
-is revoked for a guard or the deadline with the lid closed, the daemon runs
-`pmset sleepnow`, because clearing `SleepDisabled` alone does not make the Mac sleep.
+ends with the lid closed (a guard, the deadline, `awake stop`, a crashed client), the
+daemon runs `pmset sleepnow` once it has verified the clear, because clearing
+`SleepDisabled` alone does not make the Mac sleep.
 
 ## Files
 
@@ -149,7 +152,8 @@ is revoked for a guard or the deadline with the lid closed, the daemon runs
 | `/Library/PrivilegedHelperTools/local.awake.awaked` | the daemon binary |
 | `/Library/LaunchDaemons/local.awake.awaked{,-watchdog}.plist` | daemon jobs |
 | `/Library/Application Support/awake/` | `awaked.conf`, `c-active` (C marker), `cooldown` |
-| `/var/run/awake/awaked.sock` | daemon socket (mode 0666; connections are authorized with `getpeereid` when accepted) |
+| `/var/run/awake/awaked.sock` | daemon socket (owned by the allowed user, mode 0600; connections are also authorized with `getpeereid` when accepted) |
+| `/var/run/awake/awaked.lock` | single-instance lock (one `SleepDisabled` writer) |
 | `/Library/Logs/awake/awaked.log` | daemon log |
 
 ## Recovery commands

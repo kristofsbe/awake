@@ -56,25 +56,39 @@ impl BOwner {
         files::ensure_private_dir(&dir).map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
         let path = paths::b_owner_marker();
         let mut file = None;
-        for _ in 0..3 {
+        // `awake watchdog`, status and doctor take the lock for a few milliseconds when
+        // there is no owner: only a lock held for ~500 ms means a real owner.
+        let mut busy_tries = 0;
+        let mut inode_tries = 0;
+        while inode_tries < 3 {
             let f = files::open_nofollow(&path, true, true, false, 0o600)
                 .map_err(|e| Error::internal(format!("{}: {e}", path.display())))?;
             if !files::try_lock_exclusive(&f)? {
-                return Err(Error::busy("another process owns lid mode B (exit 5)"));
+                busy_tries += 1;
+                if busy_tries >= 25 {
+                    return Err(Error::busy("another process owns lid mode B (exit 5)"));
+                }
+                drop(f);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
             }
             // The watchdog may have unlinked a stale marker between our open and lock.
             if same_inode(&f, &path) {
                 file = Some(f);
                 break;
             }
+            inode_tries += 1;
         }
         let mut file = file.ok_or_else(|| Error::internal("b-owner marker kept changing"))?;
         let now = p.mono_now();
+        // The heartbeat is on the uptime clock (stops during sleep): after a long system
+        // sleep the owner has not had a chance to beat, and must not look hung. ADR-0008.
+        let hb = p.uptime_now();
         let marker = BMarker {
             pid: std::process::id() as i32,
             boot: p.boot_session_uuid().unwrap_or_else(|_| "unknown".into()),
             started: now,
-            heartbeat: now,
+            heartbeat: hb,
             generation: clock::random_u64(),
         };
         let write = |f: &mut File| -> std::io::Result<()> {
@@ -97,7 +111,7 @@ impl BOwner {
         if let Some(c) = awake_platform::iokit::root_bool("AppleClamshellCausesSleep") {
             log::info("b_diag", &format!("AppleClamshellCausesSleep={c}"));
         }
-        Ok(BOwner { file, marker, last_heartbeat: now })
+        Ok(BOwner { file, marker, last_heartbeat: hb })
     }
 
     /// Every tick: re-assert unconditionally (idempotent).
@@ -105,7 +119,8 @@ impl BOwner {
         p.clamshell_bit_set(true)
     }
 
-    /// Every 5 s: rewrite the heartbeat in place (same length).
+    /// Every 5 s: rewrite the heartbeat in place (same length). `now` is
+    /// `Platform::uptime_now()`.
     pub fn heartbeat(&mut self, now: MonoNs) {
         if now.since(self.last_heartbeat) < 5 * awake_core::time::NS_PER_SEC {
             return;
@@ -153,12 +168,15 @@ pub fn recover_orphans(p: &dyn Platform) -> OrphanAction {
     let _ = f.read_to_string(&mut content);
     let marker = BMarker::parse(&content);
     let boot = p.boot_session_uuid().unwrap_or_default();
-    let action = orphan_decision(true, lock_free, marker.as_ref(), &boot, p.mono_now());
+    let action = orphan_decision(true, lock_free, marker.as_ref(), &boot, p.uptime_now());
     match action {
         OrphanAction::Nothing => {}
         OrphanAction::ClearAndUnlink => {
             let r = p.clamshell_bit_set(false);
-            let _ = std::fs::remove_file(&path);
+            // Keep the marker if the clear failed, so the next run retries it.
+            if r.is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
             log::warn("b_orphan_cleared", &format!("pid={} ok={}", marker.as_ref().map(|m| m.pid).unwrap_or(0), r.is_ok()));
         }
         OrphanAction::UnlinkOnly => {

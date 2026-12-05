@@ -29,6 +29,7 @@ END       -t, --for DURATION     90s | 45m | 4h | 1h30m   (max 7d without --lid)
           -w, --pid PID          while PID runs
           --app NAME             while an app/process named NAME runs
           (none)                 indefinite (capped at 12h with --lid)
+          one of -t/--until may be combined with one of -w/--app/--: whichever ends first
 DISPLAY   --display-off | --display-on       default: display may sleep
 LID       --lid                  keep awake with the lid closed (mechanism B)
           --lid --no-sleep       block all sleep via awaked (mechanism C; needs -t/--until)
@@ -52,6 +53,8 @@ pub enum EndArg {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunArgs {
     pub end: EndArg,
+    /// `-t`/`--until` given together with `-w`/`--app`/`--` (whichever comes first).
+    pub deadline: Option<EndArg>,
     pub display: DisplayPolicy,
     pub lid: bool,
     pub no_sleep: bool,
@@ -66,6 +69,7 @@ impl Default for RunArgs {
     fn default() -> Self {
         RunArgs {
             end: EndArg::None,
+            deadline: None,
             display: DisplayPolicy::MaySleep,
             lid: false,
             no_sleep: false,
@@ -89,26 +93,31 @@ impl RunArgs {
 
     /// Resolves `--until` against the local clock and produces a [`Request`].
     pub fn to_request(&self, p: &dyn Platform) -> Result<Request> {
-        let end = match &self.end {
-            EndArg::None if !self.command.is_empty() => EndRequest::Command(self.command.clone()),
-            EndArg::None => EndRequest::Indefinite,
-            EndArg::For(s) => EndRequest::For(*s),
-            EndArg::Until(h, m, text) => {
-                let now = p.wall_now();
-                let t = p.resolve_local_hm(*h, *m, now)?;
-                EndRequest::Until { wall_unix: unix_secs(t), desc: format!("until {text}") }
-            }
-            EndArg::Pid(pid) => EndRequest::Pid(*pid),
-            EndArg::App(a) => EndRequest::App(a.clone()),
+        let resolve = |e: &EndArg| -> Result<EndRequest> {
+            Ok(match e {
+                EndArg::None if !self.command.is_empty() => EndRequest::Command(self.command.clone()),
+                EndArg::None => EndRequest::Indefinite,
+                EndArg::For(s) => EndRequest::For(*s),
+                EndArg::Until(h, m, text) => {
+                    let now = p.wall_now();
+                    let t = p.resolve_local_hm(*h, *m, now)?;
+                    EndRequest::Until { wall_unix: unix_secs(t), desc: format!("until {text}") }
+                }
+                EndArg::Pid(pid) => EndRequest::Pid(*pid),
+                EndArg::App(a) => EndRequest::App(a.clone()),
+            })
         };
-        if !self.command.is_empty() && !matches!(end, EndRequest::Command(_)) {
-            // `-t 1h -- cmd`: the command still decides, the deadline caps it.
-            return Err(Error::usage(
-                "-- CMD cannot be combined with -t/--until/-w/--app (use --max to cap a command)",
-            ));
-        }
+        let (end, deadline) = match (&self.end, self.command.is_empty()) {
+            (EndArg::Pid(_) | EndArg::App(_), false) => {
+                return Err(Error::usage("-- CMD cannot be combined with -w/--app"));
+            }
+            // `-t 1h -- cmd`: the command decides, the deadline caps it (SPEC §6.1).
+            (EndArg::For(_) | EndArg::Until(..), false) => (EndRequest::Command(self.command.clone()), Some(resolve(&self.end)?)),
+            (e, _) => (resolve(e)?, self.deadline.as_ref().map(&resolve).transpose()?),
+        };
         Ok(Request {
             end,
+            deadline,
             display: self.display,
             lid: self.lid_mode(),
             min_battery: self.min_battery,
@@ -160,14 +169,28 @@ fn str_arg(a: &OsString) -> Result<&str> {
 fn parse_run_args(args: &[OsString], allow_command: bool) -> Result<RunArgs> {
     let mut r = RunArgs::default();
     let mut i = 0;
-    let mut end_set = false;
     let mut display_set = false;
-    let set_end = |r: &mut RunArgs, e: EndArg, end_set: &mut bool| -> Result<()> {
-        if *end_set {
-            return Err(Error::usage("only one of -t/--for, --until, -w/--pid, --app may be given"));
+    // At most one deadline (-t/--until) and one process end (-w/--app); given both,
+    // the process end is `end` and the deadline caps it.
+    let set_end = |r: &mut RunArgs, e: EndArg| -> Result<()> {
+        let is_deadline = |e: &EndArg| matches!(e, EndArg::For(_) | EndArg::Until(..));
+        let have_deadline = is_deadline(&r.end) || r.deadline.is_some();
+        let have_proc = matches!(r.end, EndArg::Pid(_) | EndArg::App(_));
+        if is_deadline(&e) {
+            if have_deadline {
+                return Err(Error::usage("only one of -t/--for, --until may be given"));
+            }
+            if have_proc { r.deadline = Some(e) } else { r.end = e }
+        } else {
+            if have_proc {
+                return Err(Error::usage("only one of -w/--pid, --app may be given"));
+            }
+            if is_deadline(&r.end) {
+                r.deadline = Some(std::mem::replace(&mut r.end, e));
+            } else {
+                r.end = e;
+            }
         }
-        *end_set = true;
-        r.end = e;
         Ok(())
     };
     while i < args.len() {
@@ -201,12 +224,12 @@ fn parse_run_args(args: &[OsString], allow_command: bool) -> Result<RunArgs> {
         match flag {
             "-t" | "--for" => {
                 let v = value(flag)?;
-                set_end(&mut r, EndArg::For(parse_duration(&v)?), &mut end_set)?;
+                set_end(&mut r, EndArg::For(parse_duration(&v)?))?;
             }
             "--until" => {
                 let v = value(flag)?;
                 let (h, m) = parse_hhmm(&v)?;
-                set_end(&mut r, EndArg::Until(h, m, format!("{h:02}:{m:02}")), &mut end_set)?;
+                set_end(&mut r, EndArg::Until(h, m, format!("{h:02}:{m:02}")))?;
             }
             "-w" | "--pid" => {
                 let v = value(flag)?;
@@ -214,14 +237,14 @@ fn parse_run_args(args: &[OsString], allow_command: bool) -> Result<RunArgs> {
                 if pid <= 0 {
                     return Err(Error::usage(format!("invalid PID '{v}'")));
                 }
-                set_end(&mut r, EndArg::Pid(pid), &mut end_set)?;
+                set_end(&mut r, EndArg::Pid(pid))?;
             }
             "--app" => {
                 let v = value(flag)?;
                 if v.is_empty() {
                     return Err(Error::usage("--app needs a name"));
                 }
-                set_end(&mut r, EndArg::App(v), &mut end_set)?;
+                set_end(&mut r, EndArg::App(v))?;
             }
             "--display-off" | "--display-on" => {
                 if display_set {
@@ -376,7 +399,15 @@ mod tests {
         let Command::Run(r) = p("-q -- make -j8").unwrap() else { panic!() };
         assert_eq!(r.command, vec![OsString::from("make"), OsString::from("-j8")]);
         assert!(r.quiet);
-        assert!(p("--until 7:05 --app Safari").is_err());
+        // A deadline plus a process end (SPEC §6.1): either order.
+        let Command::Run(r) = p("--until 7:05 --app Safari").unwrap() else { panic!() };
+        assert_eq!(r.end, EndArg::App("Safari".into()));
+        assert_eq!(r.deadline, Some(EndArg::Until(7, 5, "07:05".into())));
+        let Command::Run(r) = p("-w 42 -t 3h --lid --no-sleep").unwrap() else { panic!() };
+        assert_eq!(r.end, EndArg::Pid(42));
+        assert_eq!(r.deadline, Some(EndArg::For(10_800)));
+        let Command::Run(r) = p("-t 1h -- make").unwrap() else { panic!() };
+        assert_eq!(r.end, EndArg::For(3600));
         let Command::Run(r) = p("--until 7:05").unwrap() else { panic!() };
         assert_eq!(r.end, EndArg::Until(7, 5, "07:05".into()));
         let Command::Run(r) = p("--app Safari --display-on").unwrap() else { panic!() };
@@ -388,7 +419,7 @@ mod tests {
     fn errors() {
         for bad in [
             "-t", "-t 0m", "-t 4h --until 23:00", "--no-sleep", "--display-on --display-off", "-w abc", "-w 0",
-            "--thermal-cutoff moderate", "start -- ls", "--bogus", "stop now", "daemon", "probe clamshell --set 2", "agent",
+            "--thermal-cutoff moderate", "start -- ls", "--bogus", "-w 5 --app X", "-t 1h -t 2h", "--app X -w 5", "stop now", "daemon", "probe clamshell --set 2", "agent",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }

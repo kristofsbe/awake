@@ -141,3 +141,24 @@ pub fn wait_pid_exit(pid: i32) -> io::Result<()> {
         }
     }
 }
+
+/// Like [`wait_pid_exit`], but gives up once `still_wanted()` turns false (checked every
+/// 2 s). `Ok(true)`: the process exited; `Ok(false)`: no longer wanted.
+pub fn wait_pid_exit_while(pid: i32, still_wanted: impl Fn() -> bool) -> io::Result<bool> {
+    let kq = Kqueue::new()?;
+    match kq.add_proc_exit(pid, 0) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Ok(true),
+        Err(e) => return Err(e),
+    }
+    loop {
+        for ev in kq.wait(1, Some(std::time::Duration::from_secs(2)))? {
+            if ev.filter == Filter::Proc {
+                return Ok(true);
+            }
+        }
+        if !still_wanted() {
+            return Ok(false);
+        }
+    }
+}

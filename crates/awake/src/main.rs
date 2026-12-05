@@ -128,8 +128,12 @@ fn main() {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
     init_logging();
-    // Orphan recovery at the start of every awake process (SPEC §7.1).
-    bowner::recover_orphans(&MacPlatform::new());
+    // Orphan recovery at the start of every awake process (SPEC §7.1), except the
+    // read-only ones: doctor must diagnose a stale marker, never fix it (F10).
+    let read_only = matches!(cmd, Command::Status | Command::Doctor | Command::Probe(_) | Command::Daemon(cli::DaemonCmd::Status));
+    if !read_only {
+        bowner::recover_orphans(&MacPlatform::new());
+    }
     let code = match cmd {
         Command::Run(a) => run::run(a),
         Command::Start(a) => start(a),

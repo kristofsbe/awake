@@ -41,8 +41,19 @@ pub fn job_loaded(domain_label: &str) -> bool {
     exec::launchctl(&["print", domain_label]).map(|o| o.success()).unwrap_or(false)
 }
 
+/// Boots a user job out and waits (up to 5 s) until it is gone: `bootout` is
+/// asynchronous, and an immediate `bootstrap` of the same label can fail.
 fn bootout(label: &str) {
-    let _ = exec::launchctl(&["bootout", &format!("{}/{label}", gui_domain())]);
+    let target = format!("{}/{label}", gui_domain());
+    let loaded = || exec::launchctl(&["print", &target]).map(|o| o.success()).unwrap_or(false);
+    if !loaded() {
+        return;
+    }
+    let _ = exec::launchctl(&["bootout", &target]);
+    let start = std::time::Instant::now();
+    while loaded() && start.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn bootstrap(plist: &Path) -> Result<(), String> {

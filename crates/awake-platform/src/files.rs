@@ -134,7 +134,10 @@ pub fn verify_root_ancestors(path: &Path) -> Result<(), String> {
                     if md.uid() != 0 {
                         return Err(format!("{} is not owned by root (uid {})", p.display(), md.uid()));
                     }
-                    let exempt = p == Path::new("/private/var/run");
+                    // /var/run (= /private/var/run through the /var symlink) is
+                    // root:daemon 0775 on stock macOS; its parent is root-only and launchd
+                    // owns it, so accept it under either spelling.
+                    let exempt = p == Path::new("/private/var/run") || p == Path::new("/var/run");
                     if md.mode() & 0o022 != 0 && !exempt {
                         return Err(format!("{} is group- or world-writable ({:o})", p.display(), md.mode() & 0o777));
                     }
@@ -147,4 +150,22 @@ pub fn verify_root_ancestors(path: &Path) -> Result<(), String> {
         cur = p.parent();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn var_run_is_accepted_under_both_spellings() {
+        // Stock macOS: /var -> private/var, /private/var/run is root:daemon 0775.
+        assert_eq!(verify_root_ancestors(Path::new("/var/run/awake-test-missing")), Ok(()));
+        assert_eq!(verify_root_ancestors(Path::new("/private/var/run/awake-test-missing")), Ok(()));
+    }
+
+    #[test]
+    fn user_owned_ancestor_is_rejected() {
+        let home = std::env::var("HOME").unwrap();
+        assert!(verify_root_ancestors(&Path::new(&home).join("x")).is_err());
+    }
 }

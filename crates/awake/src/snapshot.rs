@@ -34,6 +34,10 @@ pub struct Snapshot {
     pub daemon_installed: bool,
     pub c_lease: Option<u64>,
     pub child_pid: Option<i32>,
+    /// In-process only (not sent over agent.sock): the active session's request with
+    /// relative deadlines made absolute, so the menu can re-apply toggles without
+    /// changing the end condition or the guards.
+    pub request: Option<awake_core::session::Request>,
 }
 
 fn ob(v: Option<bool>) -> &'static str {
@@ -109,6 +113,7 @@ impl Snapshot {
             daemon_installed: m.get("daemon_installed") == Some("1"),
             c_lease: m.get("c_lease").and_then(|v| v.parse().ok()),
             child_pid: None,
+            request: None,
         }
     }
 

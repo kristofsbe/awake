@@ -83,8 +83,9 @@ impl Platform for MacPlatform {
         iokit::root_bool("DesktopMode")
     }
     fn sleep_disabled_live(&self) -> Result<bool> {
-        // A missing property means "not disabled".
-        Ok(iokit::root_bool("SleepDisabled").unwrap_or(false))
+        // A missing property means "not disabled"; a failed lookup is an error (the
+        // writer must not read it as "cleared").
+        Ok(iokit::root_bool_checked("SleepDisabled")?.unwrap_or(false))
     }
     fn sleep_disabled_persisted(&self) -> Result<Tri> {
         let out = exec::pmset(&["-g"], true).map_err(|e| Error::internal(format!("pmset -g: {e}")))?;

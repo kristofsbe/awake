@@ -47,3 +47,8 @@ pub fn log_dir() -> String {
 pub fn log() -> String {
     p(paths::DAEMON_LOG)
 }
+/// Single-instance lock: held by the daemon for its lifetime, and briefly by the
+/// synchronous disable path (`--watchdog`, `--recover`), so there is only ever one writer.
+pub fn instance_lock() -> String {
+    format!("{}/awaked.lock", run_dir())
+}

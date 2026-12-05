@@ -112,9 +112,27 @@ impl WriterIo for RealIo {
     }
 }
 
+/// Takes the single-instance lock without blocking. `Ok(None)`: another `awaked`
+/// (daemon or synchronous disable) holds it.
+pub fn try_instance_lock() -> std::io::Result<Option<std::fs::File>> {
+    files::ensure_dir_mode(Path::new(&dpaths::run_dir()), 0o755)?;
+    let f = files::open_nofollow(Path::new(&dpaths::instance_lock()), true, true, false, 0o600)?;
+    Ok(if files::try_lock_exclusive(&f)? { Some(f) } else { None })
+}
+
 /// Blocking disable path for `--watchdog` (daemon not loaded) and `--recover`. Never
-/// used while the daemon job is loaded (single writer).
+/// used while the daemon job is loaded (single writer); refuses if another instance
+/// holds the lock.
 pub fn sync_disable() -> Result<()> {
+    match try_instance_lock() {
+        Ok(Some(_lock)) => sync_disable_locked(),
+        Ok(None) => Err(Error::internal("another awaked instance is running; not writing SleepDisabled")),
+        Err(e) => Err(Error::internal(format!("instance lock: {e}"))),
+    }
+}
+
+/// [`sync_disable`] for a caller that already holds the instance lock.
+pub fn sync_disable_locked() -> Result<()> {
     let p = MacPlatform::new();
     let pm = pmset_path();
     let run = |args: &[&str], capture: bool| exec::run_bounded(&pm, args, capture, exec::DEFAULT_TIMEOUT);
@@ -136,9 +154,15 @@ pub fn sync_disable() -> Result<()> {
             log::info("sync_disable_done", &format!("attempt={attempt}"));
             // The owner is gone: clearing SleepDisabled does not re-evaluate clamshell
             // sleep, so ask for it with the lid closed.
-            if p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
-                log::info("sync_disable_sleepnow", "reason=lid_closed");
-                let _ = run(&["sleepnow"], false);
+            for n in 1..=3 {
+                if p.lid_closed() != Some(true) || p.desktop_mode() == Some(true) {
+                    break;
+                }
+                log::info("sync_disable_sleepnow", &format!("reason=lid_closed attempt={n}"));
+                if run(&["sleepnow"], false).is_ok_and(|o| o.success()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
             return Ok(());
         }

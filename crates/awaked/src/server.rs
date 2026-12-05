@@ -30,6 +30,17 @@ const TOK_TIMER: usize = 3;
 const TOK_PROC: usize = 4;
 const TOK_CLIENT_BASE: usize = 1000;
 const MAX_CONNS: usize = 4;
+/// Extra slots only root (the watchdog's probe) may use, so idle user connections can
+/// never make the watchdog see a "hung" daemon.
+const ROOT_EXTRA_CONNS: usize = 2;
+/// Accepts per listener wakeup: the timer and signals must keep running under a
+/// connect flood (the socket is reachable by the allowed user and root only, but bound
+/// the loop anyway).
+const MAX_ACCEPTS_PER_WAKE: usize = 16;
+/// Connections that said HELLO but hold no lease and send nothing are dropped.
+const IDLE_NS: u64 = 60 * NS_PER_SEC;
+/// The STATUS `pmset -g` child is killed after this (SPEC §5.1 child timeout).
+const STATUS_CHILD_TIMEOUT_NS: u64 = 5 * NS_PER_SEC;
 const HELLO_DEADLINE_NS: u64 = 2 * NS_PER_SEC;
 const WRITE_DEADLINE_NS: u64 = 2 * NS_PER_SEC;
 const ARM_FRESH_NS: u64 = 10 * NS_PER_SEC;
@@ -46,6 +57,7 @@ struct Client {
     hello: bool,
     hello_deadline: MonoNs,
     close_after_flush: bool,
+    last_activity: MonoNs,
 }
 
 struct Lease {
@@ -82,8 +94,15 @@ pub struct Daemon {
     last_revoke: String,
     persisted: Tri,
     persisted_at: Option<MonoNs>,
-    status_child: Option<exec::Child>,
+    status_child: Option<(exec::Child, MonoNs)>,
     status_wanted_at: Option<MonoNs>,
+    /// The listener is removed from kqueue after an accept error (EMFILE) and re-added
+    /// at this time, instead of spinning on a level-triggered filter.
+    listen_paused_until: Option<MonoNs>,
+    unauthorized_count: u64,
+    unauthorized_logged_at: Option<MonoNs>,
+    /// Single-instance lock (held for the process lifetime).
+    _instance_lock: std::fs::File,
     foreign_logged: bool,
     shutting_down: Option<MonoNs>,
 }
@@ -106,7 +125,7 @@ fn sleep_after(reason: &str) -> bool {
 }
 
 impl Daemon {
-    pub fn new() -> std::io::Result<Daemon> {
+    pub fn new(instance_lock: std::fs::File) -> std::io::Result<Daemon> {
         let (conf, conf_error) = match std::fs::read_to_string(dpaths::conf()) {
             Ok(t) => match DaemonConf::parse(&t) {
                 Ok(c) => (Some(c), None),
@@ -119,10 +138,19 @@ impl Daemon {
         }
         files::ensure_dir_mode(Path::new(&dpaths::run_dir()), 0o755)?;
         files::ensure_dir_mode(Path::new(&dpaths::support_dir()), 0o755)?;
+        // Safe to unlink: we hold the single-instance lock, so no other daemon owns it.
         let _ = std::fs::remove_file(dpaths::sock());
         let listener = UnixListener::bind(dpaths::sock())?;
-        // Authorization happens at accept with getpeereid.
-        std::fs::set_permissions(dpaths::sock(), std::fs::Permissions::from_mode(0o666))?;
+        // Only the allowed user (and root, which bypasses permissions) can connect:
+        // other local users get EACCES from connect() and never reach the event loop.
+        // getpeereid at accept stays the authorization check. Without a valid conf (or in
+        // the unprivileged dev harness) the socket stays owner-only.
+        // SAFETY: geteuid never fails.
+        let is_root = unsafe { libc::geteuid() } == 0;
+        if let (true, Some(c)) = (is_root, conf.as_ref()) {
+            std::os::unix::fs::chown(dpaths::sock(), Some(c.allowed_uid), Some(0))?;
+        }
+        std::fs::set_permissions(dpaths::sock(), std::fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         let kq = Kqueue::new()?;
         kq.add_read(listener.as_raw_fd(), TOK_LISTEN)?;
@@ -156,6 +184,10 @@ impl Daemon {
             persisted_at: None,
             status_child: None,
             status_wanted_at: None,
+            listen_paused_until: None,
+            unauthorized_count: 0,
+            unauthorized_logged_at: None,
+            _instance_lock: instance_lock,
             foreign_logged: false,
             shutting_down: None,
         })
@@ -216,12 +248,16 @@ impl Daemon {
     // ------------------------------------------------------------------ connections
 
     fn accept(&mut self) {
-        loop {
+        for _ in 0..MAX_ACCEPTS_PER_WAKE {
             let (stream, _) = match self.listener.accept() {
                 Ok(s) => s,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                 Err(e) => {
-                    log::error("accept", &log::field(&e.to_string()));
+                    // EMFILE and friends: the level-triggered listener would fire again
+                    // at once. Pause it for a second (re-added from the timer).
+                    log::error("accept", &format!("err={} listener=paused_1s", log::field(&e.to_string())));
+                    self.kq.del_read(self.listener.as_raw_fd());
+                    self.listen_paused_until = Some(now().plus_secs(1));
                     return;
                 }
             };
@@ -233,10 +269,19 @@ impl Daemon {
             };
             let allowed = self.conf.as_ref().map(|c| c.allowed_uid);
             if uid != 0 && Some(uid) != allowed {
-                log::warn("unauthorized", &format!("uid={uid}"));
+                // Rate-limited: a connect flood must not turn into a log flood (the log
+                // is truncated at 1 MiB, which would erase the history).
+                self.unauthorized_count += 1;
+                let t = now();
+                if self.unauthorized_logged_at.is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC) {
+                    log::warn("unauthorized", &format!("uid={uid} count={}", self.unauthorized_count));
+                    self.unauthorized_logged_at = Some(t);
+                    self.unauthorized_count = 0;
+                }
                 continue; // dropped = closed
             }
-            if self.clients.len() >= MAX_CONNS || self.shutting_down.is_some() {
+            let limit = if uid == 0 { MAX_CONNS + ROOT_EXTRA_CONNS } else { MAX_CONNS };
+            if self.clients.len() >= limit || self.shutting_down.is_some() {
                 log::warn("conn_refused", &format!("uid={uid} reason=limit"));
                 continue;
             }
@@ -278,6 +323,7 @@ impl Daemon {
                     hello: false,
                     hello_deadline: now().plus_ms(HELLO_DEADLINE_NS / 1_000_000),
                     close_after_flush: false,
+                    last_activity: now(),
                 },
             );
         }
@@ -328,6 +374,9 @@ impl Daemon {
                 break;
             }
             let line = String::from_utf8_lossy(body).into_owned();
+            if let Some(c) = self.clients.get_mut(&id) {
+                c.last_activity = now();
+            }
             self.handle_line(id, &line);
         }
         // EOF or a read error always drops the client (any partial line is discarded):
@@ -468,6 +517,9 @@ impl Daemon {
             Request::Grant { total_secs, min_battery } => self.grant(id, total_secs, min_battery),
             Request::Modify { lease, total_secs, min_battery } => {
                 let cap = self.conf.as_ref().map(|c| c.max_session_secs()).unwrap_or(0);
+                if self.lease_lapsed(id, lease) {
+                    return;
+                }
                 let Some(l) = self.lease.as_mut().filter(|l| l.id == lease && l.client == id) else {
                     self.send(id, &err_line(ErrCode::Expired, "no such lease"));
                     return;
@@ -485,6 +537,9 @@ impl Daemon {
                 self.send(id, &ok_line(&total_secs.to_string()));
             }
             Request::Renew(lease) => {
+                if self.lease_lapsed(id, lease) {
+                    return;
+                }
                 let t = now();
                 match self.lease.as_mut().filter(|l| l.id == lease && l.client == id) {
                     Some(l) => {
@@ -495,13 +550,28 @@ impl Daemon {
                     None => self.send(id, &err_line(ErrCode::Expired, "lease expired")),
                 }
             }
-            Request::Release(lease) => {
+            Request::Release { lease, sleep } => {
                 if self.lease.as_ref().is_some_and(|l| l.id == lease && l.client == id) {
-                    self.end_lease("released", false);
+                    self.end_lease(if sleep { "released_sleep" } else { "released" }, false);
                 }
                 self.send(id, &ok_line(""));
             }
         }
+    }
+
+    /// A RENEW or MODIFY that arrives after the TTL or the deadline passed (but before the
+    /// next 1 s tick noticed) must not revive the lease: end it now and say so.
+    fn lease_lapsed(&mut self, id: usize, lease: u64) -> bool {
+        let t = now();
+        let ttl = self.conf.as_ref().map(|c| c.lease_ttl_secs as u64 * NS_PER_SEC).unwrap_or(0);
+        let reason = match self.lease.as_ref().filter(|l| l.id == lease && l.client == id && l.enabled) {
+            Some(l) if t >= l.deadline => "deadline",
+            Some(l) if t.since(l.last_renew) > ttl => "lease_expired",
+            _ => return false,
+        };
+        log::warn("revoke", &format!("reason={reason} on=request"));
+        self.end_lease(reason, true);
+        true
     }
 
     fn guard_refusal(&mut self, floor: u8) -> Option<(ErrCode, String)> {
@@ -592,7 +662,7 @@ impl Daemon {
     fn end_lease(&mut self, reason: &str, notify: bool) {
         let Some(l) = self.lease.take() else { return };
         log::info("lease_end", &format!("lease={} reason={reason}", l.id));
-        if reason != "released" {
+        if !reason.starts_with("released") {
             self.last_revoke = reason.to_string();
         }
         if reason == "guard_thermal" {
@@ -620,6 +690,7 @@ impl Daemon {
                         } else {
                             l.enabled = true;
                             l.last_renew = now();
+                            self.persisted_at = None;
                             log::info("lease_granted", &format!("lease={}", l.id));
                             let (cid, lid) = (l.client, l.id);
                             self.lease = Some(l);
@@ -671,10 +742,20 @@ impl Daemon {
         // Client deadlines.
         let mut to_drop = Vec::new();
         for (id, c) in &self.clients {
+            let holds = self.lease.as_ref().is_some_and(|l| l.client == *id) || self.pending.as_ref().is_some_and(|l| l.client == *id);
             if !c.hello && t >= c.hello_deadline {
                 to_drop.push((*id, "hello_timeout"));
             } else if c.write_deadline.is_some_and(|d| t >= d) {
                 to_drop.push((*id, "write_timeout"));
+            } else if !holds && t.since(c.last_activity) >= IDLE_NS {
+                to_drop.push((*id, "idle_timeout"));
+            }
+        }
+        if self.listen_paused_until.is_some_and(|u| t >= u) {
+            self.listen_paused_until = None;
+            if let Err(e) = self.kq.add_read(self.listener.as_raw_fd(), TOK_LISTEN) {
+                log::error("listener_resume", &log::field(&e.to_string()));
+                self.listen_paused_until = Some(t.plus_secs(1));
             }
         }
         for (id, r) in to_drop {
@@ -684,7 +765,7 @@ impl Daemon {
         self.poll_status_child(t);
 
         if let Some(since) = self.shutting_down {
-            if self.writer.is_idle() || t.since(since) >= SHUTDOWN_GRACE_NS {
+            if (self.writer.is_idle() && !self.writer.needs_fast_tick()) || t.since(since) >= SHUTDOWN_GRACE_NS {
                 log::info("shutdown", &format!("writer={}", self.writer.state_name()));
                 let _ = std::fs::remove_file(dpaths::sock());
                 return Some(0);
@@ -739,7 +820,8 @@ impl Daemon {
     }
 
     fn poll_status_child(&mut self, t: MonoNs) {
-        if let Some(c) = self.status_child.as_mut() {
+        if let Some((c, started)) = self.status_child.as_mut() {
+            let started = *started;
             match c.try_wait() {
                 Ok(Some(_)) => {
                     if let Some(out) = c.output() {
@@ -749,9 +831,12 @@ impl Daemon {
                     self.status_child = None;
                 }
                 Ok(None) => {
-                    if self.persisted_at.is_some_and(|p| t.since(p) > 40 * NS_PER_SEC) {
+                    if t.since(started) >= STATUS_CHILD_TIMEOUT_NS {
                         c.kill();
                         self.status_child = None;
+                        // Back off a full refresh period instead of respawning at once.
+                        self.persisted = Tri::Unknown;
+                        self.persisted_at = Some(t);
                     }
                 }
                 Err(_) => self.status_child = None,
@@ -765,10 +850,7 @@ impl Daemon {
             && !self.writer.needs_fast_tick()
             && let Ok(c) = exec::spawn(&crate::realio::pmset_path_pub(), &["-g"], true)
         {
-            self.status_child = Some(c);
-            if self.persisted_at.is_none() {
-                self.persisted_at = Some(t);
-            }
+            self.status_child = Some((c, t));
         }
     }
 

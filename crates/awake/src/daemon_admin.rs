@@ -41,18 +41,37 @@ fn install_file(src_bytes: &[u8], dest: &Path, mode: u32) -> Result<(), String> 
     Ok(())
 }
 
-fn job_loaded(label: &str) -> bool {
-    exec::launchctl(&["print", &format!("system/{label}")]).map(|o| o.success()).unwrap_or(false)
+/// `Some(true)` loaded, `Some(false)` definitely not loaded (`launchctl print` exits
+/// 113), `None` unknown (launchctl failed): callers treat unknown as loaded.
+fn job_state(label: &str) -> Option<bool> {
+    match exec::launchctl(&["print", &format!("system/{label}")]) {
+        Ok(o) if o.success() => Some(true),
+        Ok(o) if o.exit_code() == Some(113) => Some(false),
+        _ => None,
+    }
 }
 
-fn bootout_and_wait(label: &str) {
-    if !job_loaded(label) {
-        return;
+fn job_loaded(label: &str) -> bool {
+    job_state(label) == Some(true)
+}
+
+/// Boots the job out and waits until launchd says it is gone. Errors if it is still
+/// loaded (or its state is unknown) after 15 s: the caller must not touch the daemon's
+/// files or `SleepDisabled` while it may still be running.
+fn bootout_and_wait(label: &str) -> Result<(), String> {
+    if job_state(label) == Some(false) {
+        return Ok(());
     }
     let _ = exec::launchctl(&["bootout", &format!("system/{label}")]);
     let start = Instant::now();
-    while job_loaded(label) && start.elapsed() < Duration::from_secs(15) {
-        std::thread::sleep(Duration::from_millis(200));
+    loop {
+        match job_state(label) {
+            Some(false) => return Ok(()),
+            _ if start.elapsed() >= Duration::from_secs(15) => {
+                return Err(format!("system/{label} is still loaded (or launchctl fails) 15 s after bootout; stopping here"));
+            }
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
     }
 }
 
@@ -95,15 +114,16 @@ fn install(uid: Option<u32>) -> Result<(), String> {
         install_dir(Path::new(d))?;
     }
     // 3. Ancestors.
-    for p in [paths::DAEMON_BIN, paths::DAEMON_PLIST, paths::DAEMON_WATCHDOG_PLIST, paths::DAEMON_CONF, paths::DAEMON_SOCK] {
+    // The socket itself is the daemon's (owned by allowed_uid, 0600): check its directory.
+    for p in [paths::DAEMON_BIN, paths::DAEMON_PLIST, paths::DAEMON_WATCHDOG_PLIST, paths::DAEMON_CONF, paths::DAEMON_RUN_DIR] {
         files::verify_root_ancestors(Path::new(p))?;
     }
     // 4. Existing install: bootout, then recovery with the new binary.
     let had = Path::new(paths::DAEMON_PLIST).exists() || job_loaded(paths::LABEL_DAEMON);
     if had {
         println!("… existing install found: stopping it");
-        bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG);
-        bootout_and_wait(paths::LABEL_DAEMON);
+        bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG)?;
+        bootout_and_wait(paths::LABEL_DAEMON)?;
         if Path::new(paths::C_MARKER).exists() {
             println!("… C marker present: running the recovery path");
             run_recover(&src)?;
@@ -134,10 +154,20 @@ fn install(uid: Option<u32>) -> Result<(), String> {
     if let Some(c) = conf {
         install_file(c.format().as_bytes(), Path::new(paths::DAEMON_CONF), 0o644)?;
     }
-    for plist in [paths::DAEMON_PLIST, paths::DAEMON_WATCHDOG_PLIST] {
-        let out = exec::launchctl(&["bootstrap", "system", plist]).map_err(|e| e.to_string())?;
-        if !out.success() {
-            return Err(format!("launchctl bootstrap system {plist} failed ({:?}) {}", out.exit_code(), out.stdout.trim()));
+    // The watchdog first: the daemon must never serve grants without it. If the daemon
+    // then fails to load, the watchdog alone is harmless (it only acts on a marker).
+    for (plist, label) in [(paths::DAEMON_WATCHDOG_PLIST, paths::LABEL_DAEMON_WATCHDOG), (paths::DAEMON_PLIST, paths::LABEL_DAEMON)] {
+        let ok = match exec::launchctl(&["bootstrap", "system", plist]) {
+            Ok(out) if out.success() => Ok(()),
+            Ok(out) => Err(format!("launchctl bootstrap system {plist} failed ({:?}) {}", out.exit_code(), out.stdout.trim())),
+            Err(e) => Err(format!("launchctl bootstrap system {plist}: {e}")),
+        };
+        if let Err(e) = ok {
+            if label == paths::LABEL_DAEMON {
+                // Leave nothing half-loaded.
+                let _ = bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG);
+            }
+            return Err(e);
         }
     }
     // Wait for the socket.
@@ -155,8 +185,8 @@ fn install(uid: Option<u32>) -> Result<(), String> {
 }
 
 fn uninstall() -> Result<(), String> {
-    bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG);
-    bootout_and_wait(paths::LABEL_DAEMON);
+    bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG)?;
+    bootout_and_wait(paths::LABEL_DAEMON)?;
     if Path::new(paths::C_MARKER).exists() {
         println!("… C marker present: running the disable path");
         let bin = if Path::new(paths::DAEMON_BIN).exists() { PathBuf::from(paths::DAEMON_BIN) } else { awaked_beside_me()? };

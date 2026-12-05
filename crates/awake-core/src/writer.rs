@@ -17,6 +17,10 @@ pub const CHILD_TIMEOUT_NS: u64 = 5 * NS_PER_SEC;
 pub const VERIFY_WINDOW_NS: u64 = 2 * NS_PER_SEC;
 pub const RETRY_BASE_SECS: u64 = 5;
 pub const RETRY_MAX_SECS: u64 = 60;
+/// A failed `pmset sleepnow` (spawn error, non-zero exit, timeout) is retried this many
+/// times, 2 s apart, while the lid is still closed.
+pub const SLEEPNOW_ATTEMPTS: u32 = 3;
+pub const SLEEPNOW_RETRY_NS: u64 = 2 * NS_PER_SEC;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PmsetCmd {
@@ -83,6 +87,8 @@ pub struct Writer<C> {
     attempt: u32,
     disable_queued: Option<bool>,
     sleeper: Option<(C, MonoNs)>,
+    /// `(attempts made, next attempt at)` while a sleep-now is still owed.
+    sleep_owed: Option<(u32, MonoNs)>,
     startup_recovery: bool,
 }
 
@@ -94,7 +100,15 @@ impl<C: Copy + Eq + std::fmt::Debug> Default for Writer<C> {
 
 impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     pub fn new() -> Self {
-        Writer { phase: Phase::Idle, sleep_after: false, attempt: 0, disable_queued: None, sleeper: None, startup_recovery: false }
+        Writer {
+            phase: Phase::Idle,
+            sleep_after: false,
+            attempt: 0,
+            disable_queued: None,
+            sleeper: None,
+            sleep_owed: None,
+            startup_recovery: false,
+        }
     }
 
     pub fn state_name(&self) -> &'static str {
@@ -124,7 +138,7 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     }
     /// True while a 200 ms tick is useful (any transitional phase or a pending sleeper).
     pub fn needs_fast_tick(&self) -> bool {
-        !(self.is_idle() || self.is_enabled()) || self.sleeper.is_some()
+        !(self.is_idle() || self.is_enabled()) || self.sleeper.is_some() || self.sleep_owed.is_some()
     }
 
     /// Starts the enable path. Guards are the daemon's job and must already have passed.
@@ -143,6 +157,7 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         match io.spawn(PmsetCmd::Get) {
             Ok(child) => {
                 self.disable_queued = None;
+                self.sleep_owed = None;
                 self.phase = Phase::EnPrecheck { child, started: io.now(), marker };
                 Ok(())
             }
@@ -217,11 +232,32 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         let now = io.now();
 
         if let Some((c, started)) = self.sleeper {
-            if io.poll_child(c).is_some() {
-                self.sleeper = None;
-            } else if Self::timed_out(now, started) {
-                io.kill_child(c);
-                self.sleeper = None;
+            let failed = match io.poll_child(c) {
+                Some(out) => {
+                    self.sleeper = None;
+                    !out.success
+                }
+                None if Self::timed_out(now, started) => {
+                    io.kill_child(c);
+                    self.sleeper = None;
+                    true
+                }
+                None => false,
+            };
+            if failed {
+                io.log("error", "pmset sleepnow failed");
+            } else if self.sleeper.is_none() {
+                self.sleep_owed = None;
+            }
+        }
+        if self.sleeper.is_none()
+            && let Some((made, at)) = self.sleep_owed
+            && now >= at
+        {
+            if made >= SLEEPNOW_ATTEMPTS || !io.lid_should_sleep() {
+                self.sleep_owed = None;
+            } else {
+                self.spawn_sleepnow(io, made, now);
             }
         }
 
@@ -273,7 +309,9 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                     io.log("error", "enable: pmset -a disablesleep 1 timed out");
                     ev.push(WriterEvent::EnableFailed(ErrCode::Internal));
                     self.attempt = 0;
-                    self.begin_disable(io, false, &mut ev);
+                    // A disable queued while enabling (holder gone) keeps its sleep-now.
+                    let sa = self.disable_queued.take().unwrap_or(false);
+                    self.begin_disable(io, sa, &mut ev);
                 }
                 None => {}
                 Some(_) => {
@@ -317,10 +355,7 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                         ev.push(WriterEvent::DisableDone);
                         if self.sleep_after && io.lid_should_sleep() {
                             io.log("info", "lid closed after revoke: pmset sleepnow");
-                            match io.spawn(PmsetCmd::SleepNow) {
-                                Ok(c) => self.sleeper = Some((c, now)),
-                                Err(e) => io.log("error", &format!("sleepnow spawn failed: {e}")),
-                            }
+                            self.spawn_sleepnow(io, 0, now);
                         }
                         self.sleep_after = false;
                     }
@@ -336,6 +371,15 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         ev
     }
 
+    /// Spawns `pmset sleepnow` (attempt `made + 1`); on failure, schedules a retry.
+    fn spawn_sleepnow<I: WriterIo<Child = C>>(&mut self, io: &mut I, made: u32, now: MonoNs) {
+        self.sleep_owed = Some((made + 1, now.plus_ms(SLEEPNOW_RETRY_NS / 1_000_000)));
+        match io.spawn(PmsetCmd::SleepNow) {
+            Ok(c) => self.sleeper = Some((c, now)),
+            Err(e) => io.log("error", &format!("sleepnow spawn failed (attempt {}): {e}", made + 1)),
+        }
+    }
+
     fn verify_enable<I: WriterIo<Child = C>>(&mut self, io: &mut I, now: MonoNs, ev: &mut Vec<WriterEvent>) {
         let Phase::EnVerify { until } = self.phase else { return };
         match io.sleep_disabled_live() {
@@ -349,9 +393,9 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
             _ if now >= until => {
                 io.log("error", "enable: SleepDisabled not live within 2 s");
                 ev.push(WriterEvent::EnableFailed(ErrCode::Internal));
-                self.disable_queued = None;
+                let sa = self.disable_queued.take().unwrap_or(false);
                 self.attempt = 0;
-                self.begin_disable(io, false, ev);
+                self.begin_disable(io, sa, ev);
             }
             _ => {}
         }
@@ -660,5 +704,59 @@ mod tests {
         assert_eq!(w.request_disable(&mut io, false), vec![WriterEvent::EnableFailed(ErrCode::Internal)]);
         assert!(w.is_idle());
         assert!(io.marker.is_none());
+    }
+
+    #[test]
+    fn failed_sleepnow_is_retried_while_lid_closed() {
+        let mut io = FakeIo::new();
+        let mut w = Writer::new();
+        enable_ok(&mut w, &mut io);
+        io.lid_closed = true;
+        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None));
+        // sleepnow: spawn fails, then exits non-zero, then succeeds.
+        io.push(Script::SpawnFail);
+        io.push(Script::Exit { ticks: 1, success: false, stdout: String::new(), set_live: None });
+        io.push(FakeIo::exit("", None));
+        w.request_disable(&mut io, true);
+        run(&mut w, &mut io, 200);
+        assert!(!w.needs_fast_tick());
+        assert_eq!(io.spawned.iter().filter(|c| **c == PmsetCmd::SleepNow).count(), 3);
+    }
+
+    #[test]
+    fn sleepnow_retries_stop_when_lid_opens() {
+        let mut io = FakeIo::new();
+        let mut w = Writer::new();
+        enable_ok(&mut w, &mut io);
+        io.lid_closed = true;
+        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None)).push(Script::SpawnFail);
+        w.request_disable(&mut io, true);
+        for _ in 0..8 {
+            io.advance_ms(200);
+            w.tick(&mut io);
+        }
+        io.lid_closed = false;
+        run(&mut w, &mut io, 200);
+        assert!(!w.needs_fast_tick());
+        assert_eq!(io.spawned.iter().filter(|c| **c == PmsetCmd::SleepNow).count(), 1);
+    }
+
+    #[test]
+    fn queued_sleep_survives_enable_timeout() {
+        let mut io = FakeIo::new();
+        let mut w: Writer<u32> = Writer::new();
+        io.lid_closed = true;
+        io.push(FakeIo::exit(G_OFF, None))
+            .push(Script::Hang)
+            .push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None))
+            .push(FakeIo::exit("", None));
+        w.start_enable(&mut io, marker()).unwrap();
+        io.advance_ms(200);
+        w.tick(&mut io); // → EnSetting (hangs)
+        assert!(w.request_disable(&mut io, true).is_empty());
+        let ev = run(&mut w, &mut io, 100);
+        assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
+        assert_eq!(io.spawned.last(), Some(&PmsetCmd::SleepNow));
     }
 }

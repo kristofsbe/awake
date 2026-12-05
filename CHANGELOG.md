@@ -55,5 +55,49 @@ and the sudo daemon tests are still pending; they need a human.
 - `sleepnow` was missing after startup recovery, `sync_disable`, a pending-grant client vanishing, and C→A replacement with the lid closed.
 - awaked: the peer-exit watch is now reference-counted per pid (kqueue keys `EVFILT_PROC` by pid).
 
+### Fixed after a second review (Fable 5.2, GPT 6.2 Astra, Gemini 4 Neon; all high effort)
+Every finding was checked against the code before fixing; the debug harness re-ran the
+daemon changes on build-mac (2026-12-06).
+- Installer: `sudo awake daemon install` always failed (`/var/run` is root:daemon 0775,
+  and the exemption only matched `/private/var/run`); a reinstall also rejected the
+  daemon's own socket. It now checks the socket's directory and accepts both spellings.
+- Closed-lid release: the client ran `sleepnow` right after `RELEASE` returned, while the
+  daemon was still clearing `SleepDisabled`, so the forced sleep was refused and the Mac
+  stayed awake after `awake stop` or the deadline. New `RELEASE <lease> sleep`: the daemon
+  sleeps after the verified clear. Failed `sleepnow` attempts are retried (3×), and two
+  enable-failure paths no longer drop a queued sleep-now.
+- awaked: any local user could freeze the event loop with a connect/close flood (and
+  wipe the log). The socket is now 0600 owned by the allowed user, accepts are bounded
+  per wakeup, `unauthorized` logging is rate-limited, and accept errors pause the
+  listener instead of spinning.
+- awaked: four idle connections made the watchdog's probe fail and kickstart a healthy
+  daemon. Root gets 2 reserved slots, and idle lease-less connections are dropped after 60 s.
+- awaked: no single-instance guard (a second instance would unlink the socket and run
+  recovery under a live lease). `flock` on `/var/run/awake/awaked.lock`, shared with
+  `--watchdog`/`--recover`.
+- awaked: a RENEW or MODIFY after the TTL could revive an expired lease; the STATUS
+  `pmset -g` child could enter a spawn/kill loop; `err_line` could panic on a multi-byte
+  cut; shutdown did not wait for a pending `sleepnow`.
+- Installer/uninstaller: a failed watchdog load left the daemon serving grants without a
+  watchdog (the watchdog now loads first); `bootout` failures and timeouts were ignored.
+- Power telemetry: a failed power-source list (or "Battery Power" without a battery
+  entry) read as a valid desktop on AC, bypassing the battery floor and
+  `allow_battery=false`. It is now invalid telemetry. A failed IORegistry lookup of
+  `SleepDisabled` is now an error, not "cleared".
+- Menu bar: toggling an option during a PID-bound session made it indefinite (and
+  dropped custom guards); toggles now re-apply the session's own request. "Until
+  stopped" with C respects a lower daemon `max_session_hours`.
+- B (gated): the watchdog deleted the marker when its clear failed; the heartbeat used a
+  clock that counts sleep, so a healthy owner looked hung after a long sleep (ADR-0008);
+  status/doctor/watchdog lock contention gave `arm` a spurious "busy".
+- Agent: the client trusted a `/tmp` fallback socket without checking the peer's uid; the
+  headless idle exit could stop a session whose START was in flight; stopped PID sessions
+  leaked a watcher thread and kqueue fd; `-t 1m` through the agent could lose a second
+  and fall under C's minimum; accept errors spun.
+- CLI: SPEC §6.1 allows a deadline combined with `-w`, `--app` or `--` (required for C
+  with a process end); it was refused. `awake doctor`/`status` no longer run B orphan
+  recovery (doctor must diagnose, not fix). `awake setup` waits for `bootout` before
+  `bootstrap`. The C client waits up to 15 s for a GRANT reply (worst case 12 s).
+
 ### Changed after review
 - The daemon runs `pmset sleepnow` after every involuntary lease end (client crash, stop or timeout), not only after guard and deadline revokes, so H9 can pass (ADR-0007).

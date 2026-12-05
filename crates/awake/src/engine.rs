@@ -13,7 +13,7 @@ use crate::state;
 use awake_core::cooldown::{Cooldown, lid_block_reason};
 use awake_core::guards::{self, COOLDOWN_SECS};
 use awake_core::platform::{Platform, unix_secs};
-use awake_core::session::{DisplayPolicy, EndCondition, LidMode, Request, SessionSpec, build_spec};
+use awake_core::session::{DisplayPolicy, EndCondition, EndRequest, LidMode, Request, SessionSpec, build_spec};
 use awake_core::sleepdet::SleepDetector;
 use awake_core::time::{NS_PER_SEC, format_duration};
 use awake_core::types::{AssertKind, AssertionId, LidReliability, PowerInfo, Thermal, Tri};
@@ -68,6 +68,8 @@ pub struct EndInfo {
 
 struct Active {
     spec: SessionSpec,
+    /// The request with `For` deadlines made absolute (for re-applying toggles).
+    req: Option<Request>,
     generation: u64,
     started_wall: u64,
     a: AssertionId,
@@ -104,6 +106,9 @@ pub struct Engine {
     snap: Arc<Mutex<Snapshot>>,
     active: Option<Active>,
     generation: u64,
+    /// The generation of the active session (0 = none), shared with PID watcher threads
+    /// so a stopped or replaced session's watcher exits instead of leaking.
+    watch_gen: Arc<std::sync::atomic::AtomicU64>,
     done: Option<Sender<EndInfo>>,
     child: Option<ChildCtl>,
     /// In `-- CMD` mode a guard trip ends the session but the child keeps running.
@@ -176,6 +181,7 @@ pub fn spawn(p: Arc<dyn Platform>, mode: Mode) -> (EngineHandle, Receiver<EndInf
         snap: snap.clone(),
         active: None,
         generation: 0,
+        watch_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         done: Some(dtx),
         child: None,
         tripped_while_child: None,
@@ -412,7 +418,7 @@ impl Engine {
         }
 
         let mut prev = self.active.take();
-        let active = match self.arm(&spec, req.min_battery, &mut prev, now, wall, power) {
+        let mut active = match self.arm(&spec, req.min_battery, &mut prev, now, wall, power) {
             Ok(a) => a,
             Err(e) => {
                 self.active = prev;
@@ -420,26 +426,30 @@ impl Engine {
             }
         };
         if let Some(old) = prev {
-            let old_had_c = old.c.is_some();
-            self.release(old, false);
-            // C cleared by a plain RELEASE does not re-evaluate clamshell sleep: if the new
-            // session cannot hold a closed lid, ask for sleep now.
-            if old_had_c && !spec.lid.is_lid() && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
-                log::info("c_replaced_sleepnow", "reason=lid_closed");
-                let _ = p.sleep_now();
-            }
+            // Clearing SleepDisabled does not re-evaluate clamshell sleep: if the new
+            // session cannot hold a closed lid, the daemon sleeps after the verified clear.
+            self.release(old, false, !spec.lid.is_lid());
         }
+        active.req = Some(absolute_request(&req, wall));
         self.active = Some(active);
 
         // Watchers and the command child.
         let generation = self.generation;
+        self.watch_gen.store(generation, std::sync::atomic::Ordering::SeqCst);
         match spec.end.clone() {
             EndCondition::Pid(pid) => {
                 let tx = self.tx.clone();
-                let _ = std::thread::Builder::new().name("pid-watch".into()).spawn(move || {
-                    let _ = awake_platform::kq::wait_pid_exit(pid);
-                    let _ = tx.send(Cmd::TargetExited(generation));
+                let watch_gen = self.watch_gen.clone();
+                let spawned = std::thread::Builder::new().name("pid-watch".into()).spawn(move || {
+                    let still_wanted = || watch_gen.load(std::sync::atomic::Ordering::SeqCst) == generation;
+                    if awake_platform::kq::wait_pid_exit_while(pid, still_wanted).unwrap_or(true) {
+                        let _ = tx.send(Cmd::TargetExited(generation));
+                    }
                 });
+                if let Err(e) = spawned {
+                    self.end_session("watcher_failed");
+                    return Err(Error::internal(format!("cannot watch PID {pid}: {e}")));
+                }
             }
             EndCondition::Command(argv) => {
                 if let Err(e) = self.spawn_child(&argv, generation) {
@@ -585,6 +595,7 @@ impl Engine {
             spec: spec.clone(),
             generation: self.generation,
             started_wall: wall,
+            req: None,
             a,
             a_display,
             b,
@@ -603,21 +614,17 @@ impl Engine {
 
     /// Releases a session's resources: lid mechanism first, then A. `final_release`
     /// enables the belt-and-braces sleep-now after a B release with the lid closed.
-    fn release(&mut self, mut a: Active, final_release: bool) {
+    /// `c_sleep`: ask the daemon for `sleepnow` after it has verifiably cleared
+    /// `SleepDisabled` (a client-side sleep-now would race the asynchronous clear and be
+    /// refused). The daemon checks the lid itself. ADR-0007.
+    fn release(&mut self, mut a: Active, final_release: bool, c_sleep: bool) {
         let p = self.p.clone();
         let had_b = a.b.is_some();
-        let had_c = a.c.is_some();
         if let Some(b) = a.b.take() {
             b.release(&*p);
         }
         if let Some(c) = a.c.take() {
-            c.release();
-        }
-        // Clearing SleepDisabled does not re-evaluate clamshell sleep: with the lid closed,
-        // ask for sleep (the daemon does the same for involuntary ends). ADR-0007.
-        if final_release && had_c && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
-            log::info("c_release_sleepnow", "reason=lid_closed");
-            let _ = p.sleep_now();
+            c.release(c_sleep);
         }
         if let Some(d) = a.a_display.take() {
             let _ = p.assertion_release(d);
@@ -635,11 +642,11 @@ impl Engine {
                     slept = true;
                     break;
                 }
-                if p.lid_closed() != Some(true) {
+                if p.lid_closed() != Some(true) || p.desktop_mode() == Some(true) {
                     break;
                 }
             }
-            if !slept && p.lid_closed() == Some(true) {
+            if !slept && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
                 log::warn("b_release_sleepnow", "reason=not_slept_within_10s");
                 let _ = p.sleep_now();
             }
@@ -648,10 +655,11 @@ impl Engine {
 
     fn end_session(&mut self, reason: &str) {
         let Some(a) = self.active.take() else { return };
+        self.watch_gen.store(0, std::sync::atomic::Ordering::SeqCst);
         let lid = a.spec.lid;
         let duration = unix_secs(self.p.wall_now()).saturating_sub(a.started_wall);
         let sleeps = a.sleep.events;
-        self.release(a, true);
+        self.release(a, true, true);
         if reason == "guard_thermal" || reason == "revoked:guard_thermal" {
             let boot = self.p.boot_session_uuid().unwrap_or_default();
             let until = unix_secs(self.p.wall_now()) + COOLDOWN_SECS;
@@ -709,7 +717,7 @@ impl Engine {
             if let Err(e) = b.reassert(&*p) {
                 log::error("b_reassert_failed", &log::field(&e.msg));
             }
-            b.heartbeat(now);
+            b.heartbeat(p.uptime_now());
         }
 
         // Sleep detector.
@@ -849,6 +857,7 @@ impl Engine {
             s.warning = a.warning.clone();
             s.b_asserted = a.b.is_some();
             s.c_lease = a.c.as_ref().map(|c| c.lease);
+            s.request = a.req.clone();
             s.unexpected_sleeps = a.sleep.events;
         } else {
             s.display = DisplayPolicy::MaySleep.as_str().to_string();
@@ -858,6 +867,16 @@ impl Engine {
             *g = s;
         }
     }
+}
+
+/// `For(s)` (as the end or the combined deadline) becomes `Until` the same absolute
+/// time, so re-applying the request later keeps the original deadline.
+fn absolute_request(req: &Request, wall: u64) -> Request {
+    let abs = |e: &EndRequest| match e {
+        EndRequest::For(s) => EndRequest::Until { wall_unix: wall + s, desc: format!("until {}", localtime::hm_string((wall + s) as i64)) },
+        other => other.clone(),
+    };
+    Request { end: abs(&req.end), deadline: req.deadline.as_ref().map(abs), ..req.clone() }
 }
 
 pub fn describe_end(reason: &str) -> String {

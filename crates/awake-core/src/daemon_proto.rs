@@ -74,7 +74,10 @@ pub enum Request {
     Grant { total_secs: u64, min_battery: Option<u8> },
     Modify { lease: u64, total_secs: u64, min_battery: Option<u8> },
     Renew(u64),
-    Release(u64),
+    /// `RELEASE <lease> [sleep]`: with `sleep`, the daemon runs `pmset sleepnow` after the
+    /// verified clear if the lid is closed (the client cannot: a forced sleep while
+    /// `SleepDisabled` is still set is refused, and the clear is asynchronous).
+    Release { lease: u64, sleep: bool },
     Status,
 }
 
@@ -87,7 +90,8 @@ impl Request {
             Request::Modify { lease, total_secs, min_battery: Some(b) } => format!("MODIFY {lease} {total_secs} {b}\n"),
             Request::Modify { lease, total_secs, min_battery: None } => format!("MODIFY {lease} {total_secs}\n"),
             Request::Renew(l) => format!("RENEW {l}\n"),
-            Request::Release(l) => format!("RELEASE {l}\n"),
+            Request::Release { lease, sleep: false } => format!("RELEASE {lease}\n"),
+            Request::Release { lease, sleep: true } => format!("RELEASE {lease} sleep\n"),
             Request::Status => "STATUS\n".to_string(),
         }
     }
@@ -111,7 +115,8 @@ pub fn parse_request(line: &str) -> Result<Request, ErrCode> {
         ["MODIFY", l, t] => Request::Modify { lease: n(l)?, total_secs: n(t)?, min_battery: None },
         ["MODIFY", l, t, b] => Request::Modify { lease: n(l)?, total_secs: n(t)?, min_battery: Some(pct(b)?) },
         ["RENEW", l] => Request::Renew(n(l)?),
-        ["RELEASE", l] => Request::Release(n(l)?),
+        ["RELEASE", l] => Request::Release { lease: n(l)?, sleep: false },
+        ["RELEASE", l, "sleep"] => Request::Release { lease: n(l)?, sleep: true },
         ["STATUS"] => Request::Status,
         _ => return Err(ErrCode::BadRequest),
     })
@@ -131,7 +136,12 @@ pub fn ok_line(rest: &str) -> String {
 
 pub fn err_line(code: ErrCode, text: &str) -> String {
     let mut s = format!("ERR {} {}", code.as_str(), text.replace('\n', " "));
-    s.truncate(MAX_LINE - 1);
+    // Truncate on a char boundary (a byte cut inside a multi-byte char would panic).
+    let mut cut = s.len().min(MAX_LINE - 1);
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
     s.push('\n');
     s
 }
@@ -172,7 +182,8 @@ mod tests {
             Request::Modify { lease: 5, total_secs: 60, min_battery: Some(10) },
             Request::Modify { lease: 5, total_secs: 60, min_battery: None },
             Request::Renew(5),
-            Request::Release(5),
+            Request::Release { lease: 5, sleep: false },
+            Request::Release { lease: 5, sleep: true },
             Request::Status,
         ];
         for r in reqs {

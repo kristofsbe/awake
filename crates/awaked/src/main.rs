@@ -52,7 +52,25 @@ fn main() {
             signals::block_handled();
             signals::ignore_sigpipe();
             log::info("start", &format!("version={}", env!("CARGO_PKG_VERSION")));
-            match server::Daemon::new() {
+            let lock = match realio::try_instance_lock() {
+                Ok(Some(l)) => l,
+                Ok(None) => {
+                    // Another daemon (or a synchronous disable) is the writer: never touch
+                    // its socket or marker.
+                    log::error("start_refused", "reason=another_instance");
+                    eprintln!("awaked: another awaked instance is running");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    log::error("start_failed", &format!("instance_lock={}", log::field(&e.to_string())));
+                    eprintln!("awaked: instance lock: {e}");
+                    std::process::exit(1);
+                }
+            };
+            // The daemon gets a dup of the locked fd (flock locks belong to the open file
+            // description); `lock` itself stays held here so the failure path below still
+            // runs as the single writer.
+            match lock.try_clone().and_then(server::Daemon::new) {
                 Ok(mut d) => {
                     d.startup();
                     d.run()
@@ -64,7 +82,7 @@ fn main() {
                     // session behind because setup failed.
                     if Path::new(&dpaths::marker()).exists() {
                         log::warn("start_failed_recovery", "marker=present");
-                        if let Err(e) = realio::sync_disable() {
+                        if let Err(e) = realio::sync_disable_locked() {
                             log::error("start_failed_recovery", &log::field(&e.msg));
                         }
                     }

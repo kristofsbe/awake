@@ -24,8 +24,21 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// "Until stopped" with C uses the daemon cap (SPEC §11).
-const C_UNTIL_STOPPED_SECS: u64 = 12 * 3600;
+/// "Until stopped" with C uses the daemon cap (SPEC §11): 12 h, or less if the daemon's
+/// `max_session_hours` is lower (a longer request would be refused with bad_request).
+const C_UNTIL_STOPPED_DEFAULT_SECS: u64 = 12 * 3600;
+const C_UNTIL_STOPPED_DESC: &str = "until stopped";
+
+fn c_until_stopped_secs() -> u64 {
+    let conf = std::fs::read_to_string(paths::DAEMON_CONF).ok().and_then(|t| awake_core::conf::DaemonConf::parse(&t).ok());
+    conf.map_or(C_UNTIL_STOPPED_DEFAULT_SECS, |c| c.max_session_secs().min(C_UNTIL_STOPPED_DEFAULT_SECS))
+}
+
+fn c_until_stopped() -> EndRequest {
+    let secs = c_until_stopped_secs();
+    let wall = awake_core::platform::unix_secs(std::time::SystemTime::now()) + secs;
+    EndRequest::Until { wall_unix: wall, desc: format!("{C_UNTIL_STOPPED_DESC} (daemon cap {})", format_duration(secs)) }
+}
 
 const DURATIONS: [(&str, u64); 6] = [
     ("30 min", 30 * 60),
@@ -173,10 +186,7 @@ impl MenuTarget {
         let s = self.ivars();
         let lid = self.lid_mode();
         let end = match (secs, lid) {
-            (0, LidMode::NoSleep) => {
-                let wall = awake_core::platform::unix_secs(std::time::SystemTime::now()) + C_UNTIL_STOPPED_SECS;
-                EndRequest::Until { wall_unix: wall, desc: format!("until stopped (daemon cap {})", format_duration(C_UNTIL_STOPPED_SECS)) }
-            }
+            (0, LidMode::NoSleep) => c_until_stopped(),
             (0, _) => EndRequest::Indefinite,
             (n, _) => EndRequest::For(n),
         };
@@ -186,6 +196,12 @@ impl MenuTarget {
             lid,
             ..Request::default()
         };
+        self.submit(req);
+    }
+
+    /// Hands a request to the engine on a worker thread (a C grant can take seconds).
+    fn submit(&self, req: Request) {
+        let s = self.ivars();
         let h = s.h.clone();
         let err = s.last_error.clone();
         let busy = s.busy.clone();
@@ -200,15 +216,24 @@ impl MenuTarget {
         });
     }
 
-    /// Re-applies toggles to an active session, keeping its remaining time.
+    /// Re-applies the toggles to the active session. Everything else is kept as it was
+    /// started: the end condition (PID, app, deadline: the same absolute time) and any
+    /// custom guards from `awake start`.
     fn reapply(&self) {
         let snap = self.ivars().h.snapshot();
-        if snap.active {
-            match snap.remaining_secs {
-                Some(r) if r >= 60 => self.start_with(r),
-                Some(_) => {}
-                None => self.start_with(0),
+        if snap.active
+            && let Some(mut req) = snap.request
+        {
+            let lid = self.lid_mode();
+            let c_pseudo = matches!(&req.end, EndRequest::Until { desc, .. } if desc.starts_with(C_UNTIL_STOPPED_DESC));
+            if lid == LidMode::NoSleep && req.end == EndRequest::Indefinite {
+                req.end = c_until_stopped();
+            } else if lid != LidMode::NoSleep && c_pseudo {
+                req.end = EndRequest::Indefinite;
             }
+            req.lid = lid;
+            req.display = if self.ivars().keep_display_on.get() { DisplayPolicy::KeepOn } else { DisplayPolicy::MaySleep };
+            self.submit(req);
         }
         self.refresh();
     }

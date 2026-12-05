@@ -37,6 +37,22 @@ fn root_property(key: &str) -> Option<CfOwned> {
     CfOwned::new(unsafe { sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0) })
 }
 
+/// A CFBoolean root-domain property, distinguishing a lookup failure (`Err`) and a
+/// non-boolean value (`Err`) from a missing property (`Ok(None)`).
+pub fn root_bool_checked(key: &str) -> Result<Option<bool>> {
+    let svc = root_domain()?;
+    let k = cf::cfstr(key);
+    // SAFETY: valid registry entry and key; result is +1 or null.
+    let Some(p) = CfOwned::new(unsafe { sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0) }) else {
+        return Ok(None);
+    };
+    // SAFETY: p is an owned, live CF object.
+    match unsafe { cf::to_bool(p.as_ptr()) } {
+        Some(b) => Ok(Some(b)),
+        None => Err(Error::internal(format!("IOPMrootDomain {key} is not a boolean"))),
+    }
+}
+
 /// A CFBoolean root-domain property; missing or non-boolean ⇒ `None`.
 pub fn root_bool(key: &str) -> Option<bool> {
     // SAFETY: p is an owned, live CF object.

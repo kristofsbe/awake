@@ -10,8 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-/// GRANT may wait for `pmset` (each child is bounded at 5 s by the daemon).
-const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+/// GRANT may wait for two `pmset` children (5 s each) plus the 2 s live verify.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 
 enum Incoming {
     Line(ServerLine),
@@ -176,11 +176,13 @@ impl CLease {
         self.conn.poll_events()
     }
 
-    pub fn release(mut self) {
+    /// `sleep`: ask the daemon to run `pmset sleepnow` after the verified clear if the lid
+    /// is closed (final release, or replacement by a session that cannot hold the lid).
+    pub fn release(mut self, sleep: bool) {
         if self.conn.revoked.is_none() {
-            let _ = self.conn.request(&Request::Release(self.lease));
+            let _ = self.conn.request(&Request::Release { lease: self.lease, sleep });
         }
-        log::info("c_released", &format!("lease={}", self.lease));
+        log::info("c_released", &format!("lease={} sleep={}", self.lease, sleep as u8));
     }
 }
 

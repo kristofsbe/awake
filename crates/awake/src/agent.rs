@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 /// A headless agent with no session exits after this long.
 const HEADLESS_IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
 
+/// Requests hold this for reading while they run; the headless idle exit takes it for
+/// writing, so it can never stop a session whose START is still in flight.
+static REQUEST_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn uid() -> u32 {
     // SAFETY: getuid never fails.
     unsafe { libc::getuid() }
@@ -76,6 +80,9 @@ pub fn request_to_message(req: &Request, p: &dyn Platform) -> Message {
             m.push("end", "deadline");
             m.push("deadline_wall", now + s);
             m.push("desc", format!("for {}", awake_core::time::format_duration(*s)));
+            // The exact length too: re-deriving it from whole wall seconds can lose a
+            // second (`-t 1m --lid --no-sleep` would then be under the 1 min minimum).
+            m.push("secs", s);
         }
         EndRequest::Until { wall_unix, desc } => {
             m.push("end", "deadline");
@@ -91,6 +98,17 @@ pub fn request_to_message(req: &Request, p: &dyn Platform) -> Message {
             m.push("app", a);
         }
         EndRequest::Command(_) => m.push("end", "command"),
+    }
+    match &req.deadline {
+        Some(EndRequest::For(s)) => {
+            m.push("cap_secs", s);
+            m.push("cap_wall", now + s);
+        }
+        Some(EndRequest::Until { wall_unix, desc }) => {
+            m.push("cap_wall", wall_unix);
+            m.push("cap_desc", desc);
+        }
+        _ => {}
     }
     m.push("display", req.display.as_str());
     m.push("lid", req.lid.as_str());
@@ -110,18 +128,27 @@ pub fn message_to_request(m: &Message) -> Result<Request> {
     let bad = |what: &str| Error::usage(format!("bad START: {what}"));
     let end = match m.get("end").ok_or_else(|| bad("missing end"))? {
         "indefinite" => EndRequest::Indefinite,
-        "deadline" => {
-            let w: u64 = m.get("deadline_wall").and_then(|v| v.parse().ok()).ok_or_else(|| bad("deadline_wall"))?;
-            let desc = m.get("desc").map(str::to_string).unwrap_or_else(|| "until deadline".into());
-            EndRequest::Until { wall_unix: w, desc }
-        }
+        "deadline" => match m.get("secs").and_then(|v| v.parse().ok()) {
+            Some(secs) => EndRequest::For(secs),
+            None => {
+                let w: u64 = m.get("deadline_wall").and_then(|v| v.parse().ok()).ok_or_else(|| bad("deadline_wall"))?;
+                let desc = m.get("desc").map(str::to_string).unwrap_or_else(|| "until deadline".into());
+                EndRequest::Until { wall_unix: w, desc }
+            }
+        },
         "pid" => EndRequest::Pid(m.get("pid").and_then(|v| v.parse().ok()).ok_or_else(|| bad("pid"))?),
         "app" => EndRequest::App(m.get("app").filter(|a| !a.is_empty()).ok_or_else(|| bad("app"))?.to_string()),
         "command" => return Err(Error::usage("`awake start -- CMD` is not supported: commands run in the foreground only")),
         other => return Err(bad(other)),
     };
+    let deadline = match (m.get("cap_secs").and_then(|v| v.parse().ok()), m.get("cap_wall").and_then(|v| v.parse::<u64>().ok())) {
+        (Some(secs), _) => Some(EndRequest::For(secs)),
+        (None, Some(w)) => Some(EndRequest::Until { wall_unix: w, desc: m.get("cap_desc").unwrap_or("until deadline").to_string() }),
+        (None, None) => None,
+    };
     Ok(Request {
         end,
+        deadline,
         display: m.get("display").and_then(DisplayPolicy::parse).unwrap_or(DisplayPolicy::MaySleep),
         lid: m.get("lid").and_then(LidMode::parse).unwrap_or(LidMode::Off),
         min_battery: m.get("min_battery").and_then(|v| v.parse().ok()),
@@ -174,14 +201,21 @@ fn serve_conn(h: &EngineHandle, stream: UnixStream) {
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
         return;
     }
-    let reply = handle_line(h, &line);
+    let reply = {
+        let _gate = REQUEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        handle_line(h, &line)
+    };
     let _ = (&stream).write_all(reply.as_bytes());
 }
 
 /// Accept loop. One short-lived thread per connection.
 pub fn serve(h: EngineHandle, listener: UnixListener) {
     for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
+        let Ok(stream) = conn else {
+            // EMFILE and friends: do not spin.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         let h = h.clone();
         let _ = std::thread::Builder::new().name("agent-conn".into()).spawn(move || serve_conn(&h, stream));
     }
@@ -228,9 +262,15 @@ pub fn run_headless() -> i32 {
         if h.snapshot().active {
             idle_since = Instant::now();
         } else if idle_since.elapsed() >= HEADLESS_IDLE_EXIT {
+            // No request may be in flight while we decide (a START can take seconds).
+            let _gate = REQUEST_GATE.write().unwrap_or_else(|e| e.into_inner());
+            if h.snapshot().active {
+                idle_since = Instant::now();
+                continue;
+            }
             log::info("agent_idle_exit", "");
-            h.shutdown();
             let _ = std::fs::remove_file(&sock_path);
+            h.shutdown();
             return 0;
         }
     }
@@ -240,17 +280,20 @@ pub fn run_headless() -> i32 {
 // Client side
 // ---------------------------------------------------------------------------------------
 
+/// Connects to the one socket path the agent would bind (the `/tmp` fallback only when
+/// the preferred path does not fit), and only to a peer running as this user: another
+/// local account must not be able to impersonate an absent agent.
 fn connect() -> Option<UnixStream> {
     let (pref, fb) = paths::agent_socket_candidates();
-    for p in [pref, fb] {
-        if p.as_os_str().len() >= paths::SUN_PATH_MAX {
-            continue;
-        }
-        if let Ok(s) = UnixStream::connect(&p) {
-            return Some(s);
+    let p = if pref.as_os_str().len() < paths::SUN_PATH_MAX { pref } else { fb };
+    let s = UnixStream::connect(&p).ok()?;
+    match sock::peer_uid(s.as_raw_fd()) {
+        Ok(u) if u == uid() => Some(s),
+        _ => {
+            log::warn("agent_peer_rejected", &format!("sock={}", log::field(&p.to_string_lossy())));
+            None
         }
     }
-    None
 }
 
 pub fn is_running() -> bool {
@@ -312,6 +355,7 @@ mod tests {
     fn start_message_roundtrip() {
         let req = Request {
             end: EndRequest::App("Google Chrome".into()),
+            deadline: Some(EndRequest::For(3600)),
             display: DisplayPolicy::KeepOn,
             lid: LidMode::Clamshell,
             min_battery: Some(30),
@@ -321,5 +365,13 @@ mod tests {
         let m = request_to_message(&req, &MacPlatform::new());
         let back = message_to_request(&Message::parse(&m.to_line()).unwrap()).unwrap();
         assert_eq!(back, req);
+    }
+
+    #[test]
+    fn for_keeps_exact_seconds() {
+        let req = Request { end: EndRequest::For(60), lid: LidMode::NoSleep, ..Request::default() };
+        let m = request_to_message(&req, &MacPlatform::new());
+        let back = message_to_request(&Message::parse(&m.to_line()).unwrap()).unwrap();
+        assert_eq!(back.end, EndRequest::For(60));
     }
 }
