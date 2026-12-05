@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b45309"/></marker>
+  </defs>
+  <rect width="960" height="540" fill="#ffffff"/>
+  <text x="20" y="30" font-size="17" font-weight="700" fill="#0f172a">awake — processes, privileges and mechanisms</text>
+
+  <!-- user session -->
+  <rect x="20" y="50" width="420" height="460" rx="14" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="36" y="74" font-weight="700" fill="#1e3a8a">User session (uid 501) — no root</text>
+
+  <rect x="40" y="92" width="180" height="62" rx="10" fill="#fff" stroke="#3b82f6"/>
+  <text x="130" y="117" text-anchor="middle" font-weight="700">awake run …</text>
+  <text x="130" y="137" text-anchor="middle" fill="#475569" font-size="12">foreground session</text>
+
+  <rect x="240" y="92" width="180" height="62" rx="10" fill="#fff" stroke="#3b82f6"/>
+  <text x="330" y="117" text-anchor="middle" font-weight="700">awake start/stop/status</text>
+  <text x="330" y="137" text-anchor="middle" fill="#475569" font-size="12">talks to agent</text>
+
+  <rect x="40" y="200" width="380" height="96" rx="10" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+  <text x="230" y="226" text-anchor="middle" font-weight="700">awake agent  /  awake menubar</text>
+  <text x="230" y="246" text-anchor="middle" fill="#475569" font-size="12">engine: A assertion (60 s timeout) · B re-assert 1 s</text>
+  <text x="230" y="264" text-anchor="middle" fill="#475569" font-size="12">guards · sleep detector · C lease renew 5 s</text>
+  <text x="230" y="283" text-anchor="middle" fill="#475569" font-size="12">menubar: objc2 NSStatusItem (main thread)</text>
+
+  <rect x="40" y="330" width="380" height="62" rx="10" fill="#fff" stroke="#3b82f6" stroke-dasharray="5 4"/>
+  <text x="230" y="355" text-anchor="middle" font-weight="700">awake watchdog  (LaunchAgent, every 10 s)</text>
+  <text x="230" y="375" text-anchor="middle" fill="#475569" font-size="12">flock free or heartbeat &gt; 60 s ⇒ clear orphaned B</text>
+
+  <rect x="40" y="410" width="380" height="62" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="230" y="435" text-anchor="middle" font-weight="600" fill="#334155">~/Library/Application Support/awake/</text>
+  <text x="230" y="455" text-anchor="middle" fill="#475569" font-size="12">agent.sock (0600) · b-owner (flock + heartbeat)</text>
+
+  <path d="M330,154 L330,198" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <text x="338" y="180" fill="#475569" font-size="11">agent.sock</text>
+  <path d="M230,330 L230,298" stroke="#475569" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#a)"/>
+
+  <!-- root -->
+  <rect x="470" y="360" width="240" height="160" rx="14" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="486" y="382" font-weight="700" fill="#9a3412">root · mode C · awaked.sock</text>
+  <rect x="486" y="392" width="208" height="62" rx="10" fill="#fff" stroke="#ea580c" stroke-width="2"/>
+  <text x="590" y="414" text-anchor="middle" font-weight="700">awaked</text>
+  <text x="590" y="432" text-anchor="middle" fill="#475569" font-size="11.5">single writer of SleepDisabled</text>
+  <text x="590" y="447" text-anchor="middle" fill="#475569" font-size="11.5">lease · guards · marker</text>
+  <rect x="486" y="464" width="208" height="44" rx="10" fill="#fff" stroke="#ea580c" stroke-dasharray="5 4"/>
+  <text x="590" y="482" text-anchor="middle" font-weight="700" font-size="12">awaked --watchdog (30 s)</text>
+  <text x="590" y="498" text-anchor="middle" fill="#475569" font-size="11">hung ⇒ launchctl kickstart -k</text>
+  <path d="M420,285 C455,300 455,420 484,420" stroke="#b45309" stroke-width="1.8" fill="none" marker-end="url(#r)"/>
+    
+  <!-- kernel -->
+  <rect x="740" y="50" width="200" height="460" rx="14" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="840" y="74" text-anchor="middle" font-weight="700" fill="#0f172a">macOS</text>
+  <rect x="756" y="92" width="168" height="70" rx="10" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="840" y="116" text-anchor="middle" font-weight="700" fill="#14532d">A · powerd</text>
+  <text x="840" y="134" text-anchor="middle" font-size="11.5" fill="#166534">PreventUserIdle-</text>
+  <text x="840" y="150" text-anchor="middle" font-size="11.5" fill="#166534">SystemSleep assertion</text>
+  <rect x="756" y="182" width="168" height="80" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="840" y="206" text-anchor="middle" font-weight="700" fill="#0c4a6e">B · IOPMrootDomain</text>
+  <text x="840" y="224" text-anchor="middle" font-size="11.5" fill="#075985">selector 12</text>
+  <text x="840" y="240" text-anchor="middle" font-size="11.5" fill="#075985">clamshell disable bit</text>
+  <text x="840" y="255" text-anchor="middle" font-size="11" fill="#075985">emergency sleep kept</text>
+  <rect x="756" y="282" width="168" height="80" rx="10" fill="#fee2e2" stroke="#dc2626"/>
+  <text x="840" y="306" text-anchor="middle" font-weight="700" fill="#7f1d1d">C · SleepDisabled</text>
+  <text x="840" y="324" text-anchor="middle" font-size="11.5" fill="#991b1b">pmset -a disablesleep</text>
+  <text x="840" y="340" text-anchor="middle" font-size="11" fill="#991b1b">blocks ALL sleep</text>
+  <text x="840" y="355" text-anchor="middle" font-size="11" fill="#991b1b">persists across reboot</text>
+  <rect x="756" y="382" width="168" height="92" rx="10" fill="#fff" stroke="#94a3b8"/>
+  <text x="840" y="404" text-anchor="middle" font-weight="700" fill="#334155">Sensors (read-only)</text>
+  <text x="840" y="422" text-anchor="middle" font-size="11.5" fill="#475569">IOPS battery / AC</text>
+  <text x="840" y="438" text-anchor="middle" font-size="11.5" fill="#475569">thermal notify level</text>
+  <text x="840" y="454" text-anchor="middle" font-size="11.5" fill="#475569">lid · DesktopMode</text>
+
+  <path d="M420,222 C600,222 640,127 754,127" stroke="#16a34a" stroke-width="1.8" fill="none" marker-end="url(#a)"/>
+  <path d="M420,262 C600,262 640,222 754,222" stroke="#0284c7" stroke-width="1.8" fill="none" marker-end="url(#a)"/>
+  <path d="M694,410 C730,410 720,330 754,330" stroke="#dc2626" stroke-width="1.8" fill="none" marker-end="url(#a)"/>
+  <path d="M420,350 C560,345 640,245 754,245" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="4 3" fill="none" marker-end="url(#a)"/>
+  <text x="560" y="300" fill="#0369a1" font-size="11">clear orphaned B</text>
+  <text x="560" y="170" fill="#15803d" font-size="11">A</text>
+  <text x="560" y="250" fill="#0369a1" font-size="11">B (selector 12)</text>
+  <text x="716" y="372" fill="#b91c1c" font-size="11">C</text>
+</svg>

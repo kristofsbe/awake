@@ -1,0 +1,12 @@
+[package]
+name = "awake-core"
+description = "Pure logic for awake: time, sessions, guards, policies, codecs, state machines. No I/O, no dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

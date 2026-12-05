@@ -1,0 +1,13 @@
+[package]
+name = "awake-sys"
+description = "Raw FFI for awake: IOKit, CoreFoundation, libSystem extras. No logic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

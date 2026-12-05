@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/awake-sys",
+    "crates/awake-core",
+    # "crates/awake-platform",
+    # "crates/awake",
+    # "crates/awaked",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2.191"
+awake-sys = { path = "crates/awake-sys" }
+awake-core = { path = "crates/awake-core" }
+awake-platform = { path = "crates/awake-platform" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+
+[profile.release]
+lto = "thin"
+# Applies to both binaries (Cargo cannot set `panic` per package). See ADR-0002.
+panic = "abort"
+codegen-units = 1
+strip = "symbols"

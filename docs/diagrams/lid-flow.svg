@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#475569"/></marker></defs>
+  <rect width="960" height="470" fill="#fff"/>
+  <text x="20" y="30" font-size="17" font-weight="700" fill="#0f172a">Lid-closed modes: which mechanism, and what happens on failure</text>
+
+  <rect x="380" y="50" width="200" height="44" rx="22" fill="#f1f5f9" stroke="#64748b"/><text x="480" y="77" text-anchor="middle" font-weight="700">user asks for lid mode</text>
+  <path d="M480,94 L480,118" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <polygon points="480,120 600,160 480,200 360,160" fill="#fff" stroke="#475569"/><text x="480" y="156" text-anchor="middle" font-weight="700">--no-sleep</text><text x="480" y="174" text-anchor="middle" font-size="12">given?</text>
+
+  <!-- B branch -->
+  <path d="M360,160 L250,160 L250,196" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="290" y="152" font-size="12">no → B</text>
+  <rect x="90" y="198" width="320" height="96" rx="12" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+  <text x="250" y="222" text-anchor="middle" font-weight="700" fill="#0c4a6e">Mechanism B (no root)</text>
+  <text x="250" y="241" text-anchor="middle" font-size="12" fill="#075985">needs: B_SUPPORTED (P0), watchdog loaded,</text>
+  <text x="250" y="257" text-anchor="middle" font-size="12" fill="#075985">sole owner (flock), guards, no cooldown</text>
+  <text x="250" y="276" text-anchor="middle" font-size="12" fill="#075985">verify = KERN_SUCCESS · re-assert every 1 s</text>
+  <path d="M250,294 L250,318" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <rect x="90" y="320" width="320" height="62" rx="12" fill="#fff" stroke="#0284c7"/>
+  <text x="250" y="344" text-anchor="middle" font-weight="700" fill="#0c4a6e">sleep detector</text>
+  <text x="250" y="362" text-anchor="middle" font-size="12" fill="#075985">(MONOTONIC_RAW − UPTIME_RAW) grew?</text>
+  <path d="M250,382 L250,404" stroke="#dc2626" stroke-width="1.4" marker-end="url(#a)"/>
+  <rect x="80" y="406" width="340" height="48" rx="12" fill="#fef2f2" stroke="#dc2626"/>
+  <text x="250" y="427" text-anchor="middle" font-weight="700" fill="#7f1d1d">"Lid mode unreliable"</text>
+  <text x="250" y="444" text-anchor="middle" font-size="12" fill="#991b1b">suggest --lid --no-sleep · never auto-switch</text>
+
+  <!-- C branch -->
+  <path d="M600,160 L710,160 L710,196" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="620" y="152" font-size="12">yes → C</text>
+  <rect x="550" y="198" width="320" height="96" rx="12" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="710" y="222" text-anchor="middle" font-weight="700" fill="#7f1d1d">Mechanism C via awaked</text>
+  <text x="710" y="241" text-anchor="middle" font-size="12" fill="#991b1b">needs: daemon installed, explicit -t/--until,</text>
+  <text x="710" y="257" text-anchor="middle" font-size="12" fill="#991b1b">battery &gt; floor, thermal &lt; Heavy, no foreign flag</text>
+  <text x="710" y="276" text-anchor="middle" font-size="12" fill="#991b1b">marker → pmset → verify live + persisted</text>
+  <path d="M710,294 L710,318" stroke="#475569" stroke-width="1.6" marker-end="url(#a)"/>
+  <rect x="550" y="320" width="320" height="62" rx="12" fill="#fff" stroke="#dc2626"/>
+  <text x="710" y="344" text-anchor="middle" font-weight="700" fill="#7f1d1d">revoke on: guard · deadline · lease</text>
+  <text x="710" y="362" text-anchor="middle" font-size="12" fill="#991b1b">expiry · peer exit · signal</text>
+  <path d="M710,382 L710,404" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+  <rect x="540" y="406" width="340" height="48" rx="12" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="710" y="427" text-anchor="middle" font-weight="700" fill="#14532d">disablesleep 0 → verify → drop marker</text>
+  <text x="710" y="444" text-anchor="middle" font-size="12" fill="#166534">lid closed &amp; not docked ⇒ pmset sleepnow</text>
+</svg>
