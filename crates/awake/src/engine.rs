@@ -50,6 +50,9 @@ pub enum Cmd {
     Shutdown(Sender<()>),
     /// Refresh the snapshot now (menu opened, status asked).
     Refresh,
+    /// Run one tick now (tests drive a fake clock with this).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Tick,
 }
 
 #[derive(Clone, Debug)]
@@ -335,6 +338,7 @@ impl Engine {
                 self.publish();
                 Flow::Continue
             }
+            Cmd::Tick => self.tick(),
         }
     }
 
@@ -595,11 +599,18 @@ impl Engine {
     fn release(&mut self, mut a: Active, final_release: bool) {
         let p = self.p.clone();
         let had_b = a.b.is_some();
+        let had_c = a.c.is_some();
         if let Some(b) = a.b.take() {
             b.release(&*p);
         }
         if let Some(c) = a.c.take() {
             c.release();
+        }
+        // Clearing SleepDisabled does not re-evaluate clamshell sleep: with the lid closed,
+        // ask for sleep (the daemon does the same for involuntary ends). ADR-0007.
+        if final_release && had_c && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
+            log::info("c_release_sleepnow", "reason=lid_closed");
+            let _ = p.sleep_now();
         }
         if let Some(d) = a.a_display.take() {
             let _ = p.assertion_release(d);
@@ -786,7 +797,8 @@ impl Engine {
             self.sensors.sleep_disabled_live = p.sleep_disabled_live().ok();
         }
         if is_agent {
-            if self.persisted.1.is_none_or(|t| now.since(t) >= 60 * NS_PER_SEC) {
+            let every = if self.active.is_some() { 60 } else { 600 } * NS_PER_SEC;
+            if self.persisted.1.is_none_or(|t| now.since(t) >= every) {
                 self.persisted = (p.sleep_disabled_persisted().unwrap_or(Tri::Unknown), Some(now));
             }
             if self.b_unavailable.1.is_none_or(|t| now.since(t) >= 60 * NS_PER_SEC) {

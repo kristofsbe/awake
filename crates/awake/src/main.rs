@@ -7,6 +7,8 @@ mod cli;
 mod daemon_admin;
 mod doctor;
 mod engine;
+#[cfg(test)]
+mod engine_tests;
 #[cfg(feature = "menubar")]
 mod menubar;
 mod probe;

@@ -93,8 +93,13 @@ fn wall() -> u64 {
     unix_secs(std::time::SystemTime::now())
 }
 
+/// Whether to `pmset sleepnow` after the disable (when the lid is closed and the Mac is
+/// not in desktop mode). Clearing `SleepDisabled` does not re-evaluate clamshell sleep,
+/// so every involuntary end (guard, deadline, client crash/stop/timeout) needs it: H9
+/// expects the Mac to sleep within 10 s after the client is killed. Not after an explicit
+/// RELEASE (the client may be replacing C with B) or a daemon shutdown. ADR-0007.
 fn sleep_after(reason: &str) -> bool {
-    reason == "deadline" || reason.starts_with("guard_") || reason == "not_allowed_on_battery"
+    !matches!(reason, "released" | "shutdown")
 }
 
 impl Daemon {

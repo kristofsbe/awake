@@ -22,3 +22,11 @@
   (P5).
 - **An invalid `awaked.conf` does not stop the daemon.** It keeps running so it can do
   recovery and answer the watchdog, but refuses grants (`ERR internal daemon config invalid`).
+- **`pmset sleepnow` after every involuntary lease end, not only guard and deadline
+  revokes.** SPEC §8.3 step 5 lists only guard trips and the deadline, but H9 expects
+  the Mac to sleep within 10 s after the client is `kill -9`'d with the lid closed, and
+  clearing `SleepDisabled` alone does not trigger a re-evaluation. The daemon therefore
+  runs `sleepnow` (lid closed, not in desktop mode) for every end except an explicit
+  `RELEASE` (which may be part of a C→B replacement) and a daemon shutdown. The client
+  runs `sleepnow` itself after a final C release with the lid closed (for example
+  `awake stop` over SSH).

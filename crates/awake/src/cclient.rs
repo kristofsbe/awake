@@ -10,7 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-const REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+/// GRANT may wait for `pmset` (each child is bounded at 5 s by the daemon).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
 enum Incoming {
     Line(ServerLine),
