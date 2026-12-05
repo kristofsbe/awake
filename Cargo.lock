@@ -35,6 +35,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "awaked"
+version = "1.0.0"
+dependencies = [
+ "awake-core",
+ "awake-platform",
+ "libc",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

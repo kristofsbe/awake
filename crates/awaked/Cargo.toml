@@ -1,0 +1,16 @@
+[package]
+name = "awaked"
+description = "awake's root daemon: the only writer of SleepDisabled (mechanism C)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# MUST NOT depend on objc2* or link AppKit/Foundation/CoreGraphics (SPEC §4.2).
+[dependencies]
+libc.workspace = true
+awake-core.workspace = true
+awake-platform.workspace = true
+
+[lints]
+workspace = true

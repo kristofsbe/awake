@@ -5,7 +5,7 @@ members = [
     "crates/awake-core",
     "crates/awake-platform",
     "crates/awake",
-    # "crates/awaked",
+    "crates/awaked",
 ]
 
 [workspace.package]

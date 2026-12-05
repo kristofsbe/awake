@@ -1,0 +1,69 @@
+//! `awaked`: awake's optional root daemon, the only writer of `SleepDisabled`
+//! (mechanism C, SPEC §8).
+//!
+//! - `awaked`             the daemon (LaunchDaemon `local.awake.awaked`)
+//! - `awaked --watchdog`  one-shot health check (LaunchDaemon, every 30 s)
+//! - `awaked --recover`   installer recovery path (refuses while the daemon is loaded)
+
+mod dpaths;
+mod realio;
+mod server;
+mod watchdog;
+
+use awake_platform::{files, log, signals};
+use std::path::Path;
+
+fn is_root() -> bool {
+    // SAFETY: geteuid never fails.
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn init_logging() {
+    if files::ensure_dir_mode(Path::new(&dpaths::log_dir()), 0o755).is_ok() {
+        log::init(dpaths::log().into(), 0o644, false);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().map(String::as_str);
+    match mode {
+        Some("--version" | "-V") => {
+            println!("awaked {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        None | Some("--watchdog" | "--recover") if args.len() <= 1 => {}
+        _ => {
+            eprintln!("usage: awaked [--watchdog | --recover | --version]");
+            std::process::exit(1);
+        }
+    }
+    if !is_root() && !dpaths::dev() {
+        eprintln!("awaked: must run as root (it is installed by `sudo awake daemon install`)");
+        std::process::exit(1);
+    }
+    // SAFETY: umask has no failure mode.
+    unsafe { libc::umask(0o022) };
+    init_logging();
+    let code = match mode {
+        Some("--watchdog") => watchdog::run(),
+        Some("--recover") => watchdog::recover(),
+        _ => {
+            signals::block_handled();
+            signals::ignore_sigpipe();
+            log::info("start", &format!("version={}", env!("CARGO_PKG_VERSION")));
+            match server::Daemon::new() {
+                Ok(mut d) => {
+                    d.startup();
+                    d.run()
+                }
+                Err(e) => {
+                    log::error("start_failed", &log::field(&e.to_string()));
+                    eprintln!("awaked: {e}");
+                    1
+                }
+            }
+        }
+    };
+    std::process::exit(code);
+}

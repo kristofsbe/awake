@@ -24,8 +24,18 @@ pub struct Conn {
     pub revoked: Option<String>,
 }
 
+/// The daemon socket. Debug builds honour `AWAKE_DEV_DAEMON_SOCK` (testing a non-root
+/// `awaked` started with `AWAKED_DEV_PREFIX`); release builds contain no override.
+fn daemon_sock() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(s) = std::env::var("AWAKE_DEV_DAEMON_SOCK") {
+        return s;
+    }
+    paths::DAEMON_SOCK.to_string()
+}
+
 fn unreachable_hint(e: &std::io::Error) -> Error {
-    let installed = std::path::Path::new(paths::DAEMON_PLIST).exists();
+    let installed = std::path::Path::new(paths::DAEMON_PLIST).exists() || daemon_sock() != paths::DAEMON_SOCK;
     if installed {
         Error::daemon(format!("awaked is installed but unreachable ({e}); try `awake doctor`"))
     } else {
@@ -35,7 +45,7 @@ fn unreachable_hint(e: &std::io::Error) -> Error {
 
 impl Conn {
     pub fn connect() -> Result<Conn> {
-        let stream = UnixStream::connect(paths::DAEMON_SOCK).map_err(|e| unreachable_hint(&e))?;
+        let stream = UnixStream::connect(daemon_sock()).map_err(|e| unreachable_hint(&e))?;
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let reader = stream.try_clone().map_err(|e| Error::daemon(e.to_string()))?;
         let (tx, rx) = channel();
