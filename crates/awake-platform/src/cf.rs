@@ -43,7 +43,10 @@ pub fn cf_i64(v: i64) -> CfOwned {
 }
 
 /// Reads a borrowed CF value as a string, if it is a CFString.
-pub fn to_string(p: sys::CFTypeRef) -> Option<String> {
+///
+/// # Safety
+/// `p` must be null or a live CF object.
+pub unsafe fn to_string(p: sys::CFTypeRef) -> Option<String> {
     if p.is_null() {
         return None;
     }
@@ -60,7 +63,9 @@ pub fn to_string(p: sys::CFTypeRef) -> Option<String> {
     }
 }
 
-pub fn to_bool(p: sys::CFTypeRef) -> Option<bool> {
+/// # Safety
+/// `p` must be null or a live CF object.
+pub unsafe fn to_bool(p: sys::CFTypeRef) -> Option<bool> {
     if p.is_null() {
         return None;
     }
@@ -73,7 +78,9 @@ pub fn to_bool(p: sys::CFTypeRef) -> Option<bool> {
     }
 }
 
-pub fn to_i64(p: sys::CFTypeRef) -> Option<i64> {
+/// # Safety
+/// `p` must be null or a live CF object.
+pub unsafe fn to_i64(p: sys::CFTypeRef) -> Option<i64> {
     if p.is_null() {
         return None;
     }
@@ -91,7 +98,10 @@ pub fn to_i64(p: sys::CFTypeRef) -> Option<i64> {
 }
 
 /// Borrowed value for a string key in a CFDictionary (null if absent).
-pub fn dict_get(dict: sys::CFDictionaryRef, key: &str) -> sys::CFTypeRef {
+///
+/// # Safety
+/// `dict` must be null or a live CF object.
+pub unsafe fn dict_get(dict: sys::CFDictionaryRef, key: &str) -> sys::CFTypeRef {
     if dict.is_null() {
         return std::ptr::null();
     }

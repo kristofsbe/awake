@@ -39,7 +39,8 @@ fn root_property(key: &str) -> Option<CfOwned> {
 
 /// A CFBoolean root-domain property; missing or non-boolean ⇒ `None`.
 pub fn root_bool(key: &str) -> Option<bool> {
-    root_property(key).and_then(|p| cf::to_bool(p.as_ptr()))
+    // SAFETY: p is an owned, live CF object.
+    root_property(key).and_then(|p| unsafe { cf::to_bool(p.as_ptr()) })
 }
 
 /// B: `IOConnectCallScalarMethod(conn, kPMSetClamshellSleepState, [v])`. Returns the raw

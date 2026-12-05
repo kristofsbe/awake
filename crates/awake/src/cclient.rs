@@ -122,10 +122,8 @@ impl Conn {
                 Incoming::Line(ServerLine::Event { kind, rest }) if kind == "revoked" => {
                     self.revoked = Some(rest);
                 }
-                Incoming::Closed => {
-                    if self.revoked.is_none() {
-                        self.revoked = Some("connection closed".into());
-                    }
+                Incoming::Closed if self.revoked.is_none() => {
+                    self.revoked = Some("connection closed".into());
                 }
                 _ => {}
             }

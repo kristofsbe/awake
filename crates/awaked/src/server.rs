@@ -99,22 +99,22 @@ fn sleep_after(reason: &str) -> bool {
 
 impl Daemon {
     pub fn new() -> std::io::Result<Daemon> {
-        let (conf, conf_error) = match std::fs::read_to_string(&dpaths::conf()) {
+        let (conf, conf_error) = match std::fs::read_to_string(dpaths::conf()) {
             Ok(t) => match DaemonConf::parse(&t) {
                 Ok(c) => (Some(c), None),
                 Err(e) => (None, Some(e.msg)),
             },
-            Err(e) => (None, Some(format!("{}: {e}", &dpaths::conf()))),
+            Err(e) => (None, Some(format!("{}: {e}", dpaths::conf()))),
         };
         if let Some(e) = &conf_error {
             log::error("conf_invalid", &format!("err={} grants=refused", log::field(e)));
         }
         files::ensure_dir_mode(Path::new(&dpaths::run_dir()), 0o755)?;
         files::ensure_dir_mode(Path::new(&dpaths::support_dir()), 0o755)?;
-        let _ = std::fs::remove_file(&dpaths::sock());
-        let listener = UnixListener::bind(&dpaths::sock())?;
+        let _ = std::fs::remove_file(dpaths::sock());
+        let listener = UnixListener::bind(dpaths::sock())?;
         // Authorization happens at accept with getpeereid.
-        std::fs::set_permissions(&dpaths::sock(), std::fs::Permissions::from_mode(0o666))?;
+        std::fs::set_permissions(dpaths::sock(), std::fs::Permissions::from_mode(0o666))?;
         listener.set_nonblocking(true)?;
         let kq = Kqueue::new()?;
         kq.add_read(listener.as_raw_fd(), TOK_LISTEN)?;
@@ -656,7 +656,7 @@ impl Daemon {
         if let Some(since) = self.shutting_down {
             if self.writer.is_idle() || t.since(since) >= SHUTDOWN_GRACE_NS {
                 log::info("shutdown", &format!("writer={}", self.writer.state_name()));
-                let _ = std::fs::remove_file(&dpaths::sock());
+                let _ = std::fs::remove_file(dpaths::sock());
                 return Some(0);
             }
             return None;
@@ -677,8 +677,8 @@ impl Daemon {
         } else {
             self.thermal_unknown_since = None;
         }
-        let Some(conf) = self.conf.clone() else { return None };
-        let Some(l) = self.lease.as_ref() else { return None };
+        let conf = self.conf.clone()?;
+        let l = self.lease.as_ref()?;
         if !l.enabled {
             return None;
         }
@@ -689,11 +689,10 @@ impl Daemon {
             reason = Some("lease_expired");
         } else if self.thermal.at_least(conf.thermal_cutoff) {
             reason = Some("guard_thermal");
-        } else if self.thermal_unknown_since.is_some_and(|s| t.since(s) > STALE_NS) {
-            reason = Some("guard_telemetry");
-        } else if self.last_power_invalid && five {
-            reason = Some("guard_telemetry");
-        } else if t.since(self.last_power_at) > STALE_NS {
+        } else if self.thermal_unknown_since.is_some_and(|s| t.since(s) > STALE_NS)
+            || (self.last_power_invalid && five)
+            || t.since(self.last_power_at) > STALE_NS
+        {
             reason = Some("guard_telemetry");
         } else if let Some(p) = self.last_power {
             if !conf.allow_battery && p.source != PowerSource::Ac {
@@ -732,12 +731,13 @@ impl Daemon {
         // Only refresh while someone is asking for STATUS (no idle process spawning).
         let wanted = self.status_wanted_at.is_some_and(|w| t.since(w) < 120 * NS_PER_SEC);
         let due = wanted && self.persisted_at.is_none_or(|p| t.since(p) >= 30 * NS_PER_SEC);
-        if due && !self.writer.needs_fast_tick() {
-            if let Ok(c) = exec::spawn(&crate::realio::pmset_path_pub(), &["-g"], true) {
-                self.status_child = Some(c);
-                if self.persisted_at.is_none() {
-                    self.persisted_at = Some(t.plus_secs(0));
-                }
+        if due
+            && !self.writer.needs_fast_tick()
+            && let Ok(c) = exec::spawn(&crate::realio::pmset_path_pub(), &["-g"], true)
+        {
+            self.status_child = Some(c);
+            if self.persisted_at.is_none() {
+                self.persisted_at = Some(t);
             }
         }
     }

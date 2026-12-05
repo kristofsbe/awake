@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 fn daemon_answers() -> bool {
     let start = Instant::now();
-    let Ok(mut s) = UnixStream::connect(&dpaths::sock()) else { return false };
+    let Ok(mut s) = UnixStream::connect(dpaths::sock()) else { return false };
     let left = Duration::from_secs(3).saturating_sub(start.elapsed());
     let _ = s.set_read_timeout(Some(left.max(Duration::from_millis(100))));
     let _ = s.set_write_timeout(Some(left.max(Duration::from_millis(100))));
