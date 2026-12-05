@@ -1,0 +1,27 @@
+[package]
+name = "awake"
+description = "Keep a Mac awake, safely: CLI, background agent, menu bar."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "awake"
+path = "src/main.rs"
+
+[features]
+default = ["menubar"]
+menubar = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]
+
+[dependencies]
+libc.workspace = true
+awake-core.workspace = true
+awake-platform.workspace = true
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSString", "NSObject", "NSProcessInfo", "NSTimer", "NSDate", "NSRunLoop"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSView", "NSMenu", "NSMenuItem", "NSImage"] }
+
+[lints]
+workspace = true

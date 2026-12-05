@@ -4,7 +4,7 @@ members = [
     "crates/awake-sys",
     "crates/awake-core",
     "crates/awake-platform",
-    # "crates/awake",
+    "crates/awake",
     # "crates/awaked",
 ]
 
