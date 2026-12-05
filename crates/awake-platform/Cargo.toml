@@ -1,0 +1,15 @@
+[package]
+name = "awake-platform"
+description = "macOS implementation of awake's Platform trait plus OS utilities (spawn, kqueue, files, logs)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+awake-sys.workspace = true
+awake-core.workspace = true
+
+[lints]
+workspace = true

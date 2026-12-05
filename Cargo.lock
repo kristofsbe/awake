@@ -7,6 +7,15 @@ name = "awake-core"
 version = "1.0.0"
 
 [[package]]
+name = "awake-platform"
+version = "1.0.0"
+dependencies = [
+ "awake-core",
+ "awake-sys",
+ "libc",
+]
+
+[[package]]
 name = "awake-sys"
 version = "1.0.0"
 dependencies = [

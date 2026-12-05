@@ -136,9 +136,9 @@ pub enum EndRequest {
     Indefinite,
     /// `-t`: seconds from now.
     For(u64),
-    /// `--until`: already resolved to a wall-clock unix time by the client, plus the
-    /// original `HH:MM` text for display.
-    Until { wall_unix: u64, label: String },
+    /// `--until` (or a `-t` relayed through the agent): a wall-clock unix time resolved
+    /// by the client, plus the human description (`until 23:30`, `for 4h`).
+    Until { wall_unix: u64, desc: String },
     Pid(i32),
     App(String),
     Command(Vec<OsString>),
@@ -262,9 +262,9 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
             format!("for {}", format_duration(*s)),
             Some(now_wall_unix + s),
         ),
-        EndRequest::Until { wall_unix, label } => {
+        EndRequest::Until { wall_unix, desc } => {
             let s = requested.unwrap_or(1);
-            (EndCondition::Deadline(now.plus_secs(s)), format!("until {label}"), Some(*wall_unix))
+            (EndCondition::Deadline(now.plus_secs(s)), desc.clone(), Some(*wall_unix))
         }
         EndRequest::Pid(p) => (EndCondition::Pid(*p), format!("while PID {p} runs"), None),
         EndRequest::App(a) => (EndCondition::AppName(a.clone()), format!("while {a} runs"), None),
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn until_uses_wall_difference() {
-        let r = req(EndRequest::Until { wall_unix: 1600, label: "23:30".into() }, LidMode::Off);
+        let r = req(EndRequest::Until { wall_unix: 1600, desc: "until 23:30".into() }, LidMode::Off);
         let s = build_spec(&r, MonoNs::from_secs(50), 1000).unwrap();
         assert_eq!(s.end, EndCondition::Deadline(MonoNs::from_secs(650)));
         assert_eq!(s.end_desc, "until 23:30");

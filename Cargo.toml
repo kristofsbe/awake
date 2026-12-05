@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "crates/awake-sys",
     "crates/awake-core",
-    # "crates/awake-platform",
+    "crates/awake-platform",
     # "crates/awake",
     # "crates/awaked",
 ]
