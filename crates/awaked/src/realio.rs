@@ -134,6 +134,12 @@ pub fn sync_disable() -> Result<()> {
         if !live && persisted == awake_core::types::Tri::No {
             files::remove_durable(Path::new(&dpaths::marker())).map_err(|e| Error::internal(e.to_string()))?;
             log::info("sync_disable_done", &format!("attempt={attempt}"));
+            // The owner is gone: clearing SleepDisabled does not re-evaluate clamshell
+            // sleep, so ask for it with the lid closed.
+            if p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
+                log::info("sync_disable_sleepnow", "reason=lid_closed");
+                let _ = run(&["sleepnow"], false);
+            }
             return Ok(());
         }
         log::error("sync_disable", &format!("attempt={attempt} live={live} persisted={}", persisted.as_str()));

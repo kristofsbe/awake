@@ -420,7 +420,14 @@ impl Engine {
             }
         };
         if let Some(old) = prev {
+            let old_had_c = old.c.is_some();
             self.release(old, false);
+            // C cleared by a plain RELEASE does not re-evaluate clamshell sleep: if the new
+            // session cannot hold a closed lid, ask for sleep now.
+            if old_had_c && !spec.lid.is_lid() && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
+                log::info("c_replaced_sleepnow", "reason=lid_closed");
+                let _ = p.sleep_now();
+            }
         }
         self.active = Some(active);
 

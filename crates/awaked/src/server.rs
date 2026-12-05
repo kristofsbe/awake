@@ -27,6 +27,7 @@ use std::path::Path;
 const TOK_LISTEN: usize = 1;
 const TOK_SIGNAL: usize = 2;
 const TOK_TIMER: usize = 3;
+const TOK_PROC: usize = 4;
 const TOK_CLIENT_BASE: usize = 1000;
 const MAX_CONNS: usize = 4;
 const HELLO_DEADLINE_NS: u64 = 2 * NS_PER_SEC;
@@ -64,6 +65,8 @@ pub struct Daemon {
     io: RealIo,
     writer: Writer<u32>,
     clients: HashMap<usize, Client>,
+    /// Peer-exit watches are per pid in kqueue: reference-count them per connection.
+    proc_watch: HashMap<i32, usize>,
     next_client: usize,
     lease: Option<Lease>,
     /// Lease whose enable is in flight (reply sent on EnableOk/EnableFailed).
@@ -136,6 +139,7 @@ impl Daemon {
             io: RealIo::new(),
             writer: Writer::new(),
             clients: HashMap::new(),
+            proc_watch: HashMap::new(),
             next_client: 0,
             lease: None,
             pending: None,
@@ -191,8 +195,17 @@ impl Daemon {
                     }
                     (u, Filter::Read) if u >= TOK_CLIENT_BASE => self.on_readable(u - TOK_CLIENT_BASE, ev.eof),
                     (u, Filter::Write) if u >= TOK_CLIENT_BASE => self.flush(u - TOK_CLIENT_BASE),
-                    (u, Filter::Proc) if u >= TOK_CLIENT_BASE => {
-                        self.drop_client(u - TOK_CLIENT_BASE, "peer_exit");
+                    (TOK_PROC, Filter::Proc) => {
+                        let pid = ev.ident as i32;
+                        // EV_ONESHOT: the watch is gone; drop every connection of that pid.
+                        self.proc_watch.remove(&pid);
+                        let ids: Vec<usize> = self.clients.iter().filter(|(_, c)| c.pid == pid).map(|(i, _)| *i).collect();
+                        for id in ids {
+                            if let Some(c) = self.clients.get_mut(&id) {
+                                c.pid = -1; // watch already consumed
+                            }
+                            self.drop_client(id, "peer_exit");
+                        }
                     }
                     _ => {}
                 }
@@ -238,13 +251,19 @@ impl Daemon {
             if self.kq.add_read(fd, tok).is_err() {
                 continue;
             }
-            match self.kq.add_proc_exit(pid, tok) {
-                Ok(()) => {}
-                Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
-                    self.kq.del_read(fd);
-                    continue; // already exited
+            if pid > 0 {
+                let n = self.proc_watch.get(&pid).copied().unwrap_or(0);
+                if n == 0 {
+                    match self.kq.add_proc_exit(pid, TOK_PROC) {
+                        Ok(()) => {}
+                        Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
+                            self.kq.del_read(fd);
+                            continue; // already exited
+                        }
+                        Err(_) => {}
+                    }
                 }
-                Err(_) => {}
+                self.proc_watch.insert(pid, n + 1);
             }
             self.clients.insert(
                 id,
@@ -311,9 +330,9 @@ impl Daemon {
             let line = String::from_utf8_lossy(body).into_owned();
             self.handle_line(id, &line);
         }
-        if let Some(r) = drop_reason.or(eof.then_some("eof"))
-            && self.clients.get(&id).is_some_and(|c| c.rbuf.is_empty())
-        {
+        // EOF or a read error always drops the client (any partial line is discarded):
+        // the read filter is level-triggered and would otherwise spin.
+        if let Some(r) = drop_reason.or(eof.then_some("eof")) {
             self.drop_client(id, r);
         }
     }
@@ -391,8 +410,14 @@ impl Daemon {
         if c.write_armed {
             self.kq.del_write(fd);
         }
-        if c.pid > 0 {
-            self.kq.del_proc(c.pid);
+        if c.pid > 0
+            && let Some(n) = self.proc_watch.get_mut(&c.pid)
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.proc_watch.remove(&c.pid);
+                self.kq.del_proc(c.pid);
+            }
         }
         if self.lease.as_ref().is_some_and(|l| l.client == id) {
             log::info("lease_holder_gone", &format!("reason={reason} pid={}", c.pid));
@@ -401,7 +426,7 @@ impl Daemon {
         if self.pending.as_ref().is_some_and(|l| l.client == id) {
             log::info("pending_holder_gone", &format!("reason={reason}"));
             self.pending_cancelled = true;
-            let ev = self.writer.request_disable(&mut self.io, false);
+            let ev = self.writer.request_disable(&mut self.io, true);
             self.on_writer_events(ev);
         }
     }

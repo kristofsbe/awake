@@ -45,5 +45,15 @@ and the sudo daemon tests are still pending; they need a human.
   disable is verified.
 - Menu bar (debug and release builds): renders and refreshes; SIGTERM (the same path as Quit) releases everything.
 
+### Fixed after an independent code review (all re-verified on build-mac)
+- awaked: EOF with a partial line put the root daemon in a 100% CPU loop; EOF now always drops the client.
+- Client: dropped daemon connections leaked (the reader thread held a cloned fd), exhausting the 4 slots and making the watchdog kickstart a live lease; `Conn` now shuts the socket down on drop.
+- awaked: if daemon setup failed (bad `/var/run/awake`, bind error), startup recovery never ran; it now runs `sync_disable` when the marker exists.
+- B: a failed clear in `release` deleted the marker (bit stuck, no recovery record); the marker is now kept for the watchdog.
+- B: `recover_orphans` could act on a new owner's marker after an unlink race; it now checks the inode after locking.
+- Watchdog and `--recover`: a failed or timed-out `launchctl print` counted as "not loaded" (writer race); only exit 113 counts now.
+- `sleepnow` was missing after startup recovery, `sync_disable`, a pending-grant client vanishing, and C→A replacement with the lid closed.
+- awaked: the peer-exit watch is now reference-counted per pid (kqueue keys `EVFILT_PROC` by pid).
+
 ### Changed after review
 - The daemon runs `pmset sleepnow` after every involuntary lease end (client crash, stop or timeout), not only after guard and deadline revokes, so H9 can pass (ADR-0007).

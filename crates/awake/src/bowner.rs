@@ -119,7 +119,11 @@ impl BOwner {
     /// releases A and runs the sleep-now check.
     pub fn release(self, p: &dyn Platform) {
         if let Err(e) = p.clamshell_bit_set(false) {
-            log::error("b_clear_failed", &log::field(&e.msg));
+            // Keep the marker: once our lock is gone the watchdog sees an ownerless marker
+            // from this boot and retries the clear (ClearAndUnlink).
+            log::error("b_clear_failed", &format!("{} marker=kept", log::field(&e.msg)));
+            files::unlock(&self.file);
+            return;
         }
         let path = paths::b_owner_marker();
         let _ = self.file.set_len(0);
@@ -139,6 +143,12 @@ pub fn recover_orphans(p: &dyn Platform) -> OrphanAction {
         Err(_) => return OrphanAction::Nothing,
     };
     let lock_free = files::try_lock_exclusive(&f).unwrap_or(false);
+    // The marker we locked may have been unlinked and replaced by a new owner's marker
+    // between our open and lock: never act on a path that is no longer our inode.
+    if lock_free && !same_inode(&f, &path) {
+        files::unlock(&f);
+        return OrphanAction::Nothing;
+    }
     let mut content = String::new();
     let _ = f.read_to_string(&mut content);
     let marker = BMarker::parse(&content);

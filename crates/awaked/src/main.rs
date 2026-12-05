@@ -60,6 +60,14 @@ fn main() {
                 Err(e) => {
                     log::error("start_failed", &log::field(&e.to_string()));
                     eprintln!("awaked: {e}");
+                    // We are the (only) writer even without a socket: never leave a C
+                    // session behind because setup failed.
+                    if Path::new(&dpaths::marker()).exists() {
+                        log::warn("start_failed_recovery", "marker=present");
+                        if let Err(e) = realio::sync_disable() {
+                            log::error("start_failed_recovery", &log::field(&e.msg));
+                        }
+                    }
                     1
                 }
             }

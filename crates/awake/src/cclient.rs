@@ -133,6 +133,14 @@ impl Conn {
     }
 }
 
+impl Drop for Conn {
+    /// The reader thread holds a clone of the socket: shut it down so the daemon sees
+    /// EOF (releasing anything we hold) and the reader thread wakes and exits.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 pub struct CLease {
     conn: Conn,
     pub lease: u64,

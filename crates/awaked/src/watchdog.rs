@@ -36,8 +36,22 @@ fn daemon_answers() -> bool {
     ok == 2
 }
 
-pub fn job_loaded() -> bool {
-    exec::launchctl(&["print", &format!("system/{}", paths::LABEL_DAEMON)]).map(|o| o.success()).unwrap_or(false)
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    Loaded,
+    NotLoaded,
+    /// `launchctl` failed or timed out: treat as possibly loaded (never write).
+    Unknown,
+}
+
+/// `launchctl print` exits 113 ("Could not find service") only when the job is
+/// definitely not loaded.
+pub fn job_state() -> Job {
+    match exec::launchctl(&["print", &format!("system/{}", paths::LABEL_DAEMON)]) {
+        Ok(o) if o.success() => Job::Loaded,
+        Ok(o) if o.exit_code() == Some(113) => Job::NotLoaded,
+        _ => Job::Unknown,
+    }
 }
 
 pub fn run() -> i32 {
@@ -47,8 +61,9 @@ pub fn run() -> i32 {
     if daemon_answers() {
         return 0;
     }
-    if job_loaded() {
-        log::warn("watchdog_kickstart", "reason=no_status_reply");
+    let job = job_state();
+    if job != Job::NotLoaded {
+        log::warn("watchdog_kickstart", &format!("reason=no_status_reply job={job:?}"));
         match exec::launchctl(&["kickstart", "-k", &format!("system/{}", paths::LABEL_DAEMON)]) {
             Ok(o) if o.success() => 0,
             Ok(o) => {
@@ -78,8 +93,8 @@ pub fn recover() -> i32 {
     if !Path::new(&dpaths::marker()).exists() {
         return 0;
     }
-    if job_loaded() {
-        eprintln!("awaked: refusing --recover while system/{} is loaded", paths::LABEL_DAEMON);
+    if job_state() != Job::NotLoaded {
+        eprintln!("awaked: refusing --recover while system/{} is loaded (or its state is unknown)", paths::LABEL_DAEMON);
         return 1;
     }
     match realio::sync_disable() {

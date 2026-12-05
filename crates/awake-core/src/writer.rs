@@ -179,7 +179,8 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         let mut ev = Vec::new();
         self.startup_recovery = true;
         self.attempt = 0;
-        self.begin_disable(io, false, &mut ev);
+        // The owner is gone: with the lid closed the Mac should sleep once cleared.
+        self.begin_disable(io, true, &mut ev);
         ev
     }
 
