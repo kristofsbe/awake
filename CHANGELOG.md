@@ -24,7 +24,7 @@ and the sudo daemon tests are still pending; they need a human.
   the login item.
 
 ### Verified on build-mac (2026-12-05)
-- `cargo test --workspace` (50 tests), `cargo clippy --workspace --all-targets -D warnings`,
+- `cargo test --workspace` (59 tests, including engine tests against a fake platform and clock), `cargo clippy --workspace --all-targets -D warnings`,
   and `cargo tree -p awaked -e normal` lists only libc. `awaked` links only
   CoreFoundation, IOKit and libSystem.
 - A: the assertion appears with the right name; it is released at the deadline, on
@@ -43,4 +43,7 @@ and the sudo daemon tests are still pending; they need a human.
   and left alone; the watchdog fallback and `--recover` clear and verify; and with the
   real non-root `pmset` failing, the writer rolls back and keeps the marker until the
   disable is verified.
-- Menu bar: renders and refreshes; SIGTERM (the same path as Quit) releases everything.
+- Menu bar (debug and release builds): renders and refreshes; SIGTERM (the same path as Quit) releases everything.
+
+### Changed after review
+- The daemon runs `pmset sleepnow` after every involuntary lease end (client crash, stop or timeout), not only after guard and deadline revokes, so H9 can pass (ADR-0007).

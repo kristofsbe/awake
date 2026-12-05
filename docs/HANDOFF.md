@@ -25,5 +25,6 @@ Built and verified on build-mac on 2026-12-05 (see CHANGELOG.md). Code: https://
 - **Not exercised on real hardware:** the guard trips (battery, thermal), the
   `pmset sleepnow` after a revoke with the lid closed, and the sleep detector. The
   logic has unit tests.
-- **Engine-level unit tests with `FakePlatform`** (§13.2 items 2 and 5 at the engine
-  level) are not written. Those paths were verified end to end on build-mac instead.
+- **Engine tests cover only the A paths** (fake platform and clock). B and C at the
+  engine level were verified end to end on build-mac instead (forced B build, daemon debug
+  harness).
