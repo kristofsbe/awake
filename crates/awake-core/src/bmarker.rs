@@ -21,12 +21,14 @@ impl BMarker {
     /// changing the file length.
     pub fn format(&self) -> String {
         format!(
-            "v1 pid={} boot={} started={:020} heartbeat={:020} generation={:020}\n",
+            "v2 pid={} boot={} started={:020} heartbeat={:020} generation={:020}\n",
             self.pid, self.boot, self.started.0, self.heartbeat.0, self.generation
         )
     }
     pub fn parse(s: &str) -> Option<BMarker> {
-        let kv = kv::parse_line(s.lines().next()?, Some("v1"))?;
+        // v2: `heartbeat` is on the uptime clock (ADR-0008). A v1 marker (monotonic
+        // heartbeat) does not parse, so its age is never misread.
+        let kv = kv::parse_line(s.lines().next()?, Some("v2"))?;
         Some(BMarker {
             pid: kv::get_i64(&kv, "pid")? as i32,
             boot: kv::get(&kv, "boot")?.to_string(),
@@ -44,7 +46,7 @@ pub enum OrphanAction {
     /// Owner gone, same boot: clear the bit, then unlink the marker.
     ClearAndUnlink,
     /// Owner gone, other boot (or unreadable marker): the bit reset with the reboot;
-    /// only unlink the marker.
+    /// only unlink the marker (SPEC §7.1: never touch a bit we cannot prove is ours).
     UnlinkOnly,
     /// Lock held but heartbeat stale: clear the bit, keep the marker (the owner keeps
     /// its lock; if it resumes, its next tick re-asserts).
@@ -103,6 +105,7 @@ mod tests {
         }
         assert_eq!(orphan_decision(false, true, None, "B", now), Nothing);
         assert_eq!(orphan_decision(true, true, None, "B", now), UnlinkOnly);
+        assert_eq!(BMarker::parse("v1 pid=1 boot=B started=1 heartbeat=1 generation=1\n"), None);
         assert_eq!(orphan_decision(true, false, None, "B", now), Nothing);
     }
 }

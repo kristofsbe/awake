@@ -109,7 +109,7 @@ pub fn parse_request(line: &str) -> Result<Request, ErrCode> {
         _ => Err(ErrCode::BadRequest),
     };
     Ok(match toks.as_slice() {
-        ["HELLO", v] => Request::Hello(n(v)? as u32),
+        ["HELLO", v] => Request::Hello(v.parse::<u32>().map_err(|_| ErrCode::BadRequest)?),
         ["GRANT", t] => Request::Grant { total_secs: n(t)?, min_battery: None },
         ["GRANT", t, b] => Request::Grant { total_secs: n(t)?, min_battery: Some(pct(b)?) },
         ["MODIFY", l, t] => Request::Modify { lease: n(l)?, total_secs: n(t)?, min_battery: None },

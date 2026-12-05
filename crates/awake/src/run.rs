@@ -4,6 +4,7 @@ use crate::cli::RunArgs;
 use crate::engine::{self, Cmd, Mode};
 use awake_core::platform::Platform;
 use awake_platform::{MacPlatform, signals};
+use std::io::Write as _;
 use std::sync::Arc;
 
 pub fn run(args: RunArgs) -> i32 {
@@ -28,7 +29,7 @@ pub fn run(args: RunArgs) -> i32 {
     match h.start(req) {
         Ok(info) => {
             if !args.quiet {
-                eprintln!("{}", info.line);
+                let _ = writeln!(std::io::stderr(), "{}", info.line);
             }
         }
         Err(e) => {
@@ -46,7 +47,7 @@ pub fn run(args: RunArgs) -> i32 {
     };
     let _ = join.join();
     if !args.quiet && end.reason != "command_exited" {
-        eprintln!("awake: ended ({})", end.reason);
+        let _ = writeln!(std::io::stderr(), "awake: ended ({})", end.reason);
     }
     end.exit_code
 }

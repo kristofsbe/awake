@@ -53,7 +53,7 @@ fn main() {
             signals::ignore_sigpipe();
             log::info("start", &format!("version={}", env!("CARGO_PKG_VERSION")));
             let lock = match realio::try_instance_lock() {
-                Ok(Some(l)) => l,
+                Ok(Some(l)) => Some(l),
                 Ok(None) => {
                     // Another daemon (or a synchronous disable) is the writer: never touch
                     // its socket or marker.
@@ -62,15 +62,20 @@ fn main() {
                     std::process::exit(1);
                 }
                 Err(e) => {
-                    log::error("start_failed", &format!("instance_lock={}", log::field(&e.to_string())));
-                    eprintln!("awaked: instance lock: {e}");
-                    std::process::exit(1);
+                    // An unusable lock file must never block recovery: run unlocked (only
+                    // a proven second instance refuses).
+                    log::error("instance_lock_unusable", &format!("err={} action=continue_unlocked", log::field(&e.to_string())));
+                    None
                 }
             };
             // The daemon gets a dup of the locked fd (flock locks belong to the open file
             // description); `lock` itself stays held here so the failure path below still
             // runs as the single writer.
-            match lock.try_clone().and_then(server::Daemon::new) {
+            let dup = match &lock {
+                Some(l) => l.try_clone().map(Some),
+                None => Ok(None),
+            };
+            match dup.and_then(server::Daemon::new) {
                 Ok(mut d) => {
                     d.startup();
                     d.run()

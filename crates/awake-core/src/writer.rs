@@ -143,7 +143,8 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
 
     /// Starts the enable path. Guards are the daemon's job and must already have passed.
     pub fn start_enable<I: WriterIo<Child = C>>(&mut self, io: &mut I, marker: CMarker) -> Result<(), ErrCode> {
-        if !self.is_idle() {
+        // Also while a sleep-now is running or owed: enabling now would race it.
+        if !self.is_idle() || self.sleeper.is_some() || self.sleep_owed.is_some() {
             return Err(ErrCode::Recovering);
         }
         match io.sleep_disabled_live() {
@@ -157,7 +158,6 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         match io.spawn(PmsetCmd::Get) {
             Ok(child) => {
                 self.disable_queued = None;
-                self.sleep_owed = None;
                 self.phase = Phase::EnPrecheck { child, started: io.now(), marker };
                 Ok(())
             }
@@ -345,19 +345,24 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                     if persisted != Tri::No {
                         io.log("error", &format!("disable: persisted SleepDisabled = {}", persisted.as_str()));
                         self.fail_disable(io, &mut ev);
-                    } else if let Err(e) = io.remove_marker() {
-                        io.log("error", &format!("disable: marker unlink failed: {e}"));
-                        self.fail_disable(io, &mut ev);
                     } else {
-                        self.phase = Phase::Idle;
-                        self.attempt = 0;
-                        self.startup_recovery = false;
-                        ev.push(WriterEvent::DisableDone);
-                        if self.sleep_after && io.lid_should_sleep() {
+                        // SleepDisabled is verifiably clear. Start the sleep-now *before*
+                        // unlinking the marker: if the daemon dies in between, the restart
+                        // still sees the marker and recovery sleeps again.
+                        if self.sleep_after && self.sleeper.is_none() && io.lid_should_sleep() {
                             io.log("info", "lid closed after revoke: pmset sleepnow");
                             self.spawn_sleepnow(io, 0, now);
                         }
-                        self.sleep_after = false;
+                        if let Err(e) = io.remove_marker() {
+                            io.log("error", &format!("disable: marker unlink failed: {e}"));
+                            self.fail_disable(io, &mut ev);
+                        } else {
+                            self.phase = Phase::Idle;
+                            self.attempt = 0;
+                            self.startup_recovery = false;
+                            ev.push(WriterEvent::DisableDone);
+                            self.sleep_after = false;
+                        }
                     }
                 }
             },
@@ -758,5 +763,22 @@ mod tests {
         let ev = run(&mut w, &mut io, 100);
         assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
         assert_eq!(io.spawned.last(), Some(&PmsetCmd::SleepNow));
+    }
+
+    #[test]
+    fn no_enable_while_sleepnow_pending() {
+        let mut io = FakeIo::new();
+        let mut w = Writer::new();
+        enable_ok(&mut w, &mut io);
+        io.lid_closed = true;
+        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None)).push(Script::Hang);
+        w.request_disable(&mut io, true);
+        for _ in 0..6 {
+            io.advance_ms(200);
+            w.tick(&mut io);
+        }
+        assert!(w.is_idle());
+        assert_eq!(io.spawned.last(), Some(&PmsetCmd::SleepNow));
+        assert_eq!(w.start_enable(&mut io, marker()), Err(ErrCode::Recovering));
     }
 }

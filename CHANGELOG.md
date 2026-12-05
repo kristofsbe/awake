@@ -99,5 +99,32 @@ daemon changes on build-mac (2026-12-06).
   recovery (doctor must diagnose, not fix). `awake setup` waits for `bootout` before
   `bootstrap`. The C client waits up to 15 s for a GRANT reply (worst case 12 s).
 
+### Fixed after a third review (GPT 6.2 Sol, Gemini 4 Neon, Fable 5.2; all high effort)
+Checked against the code first; daemon changes re-run in the debug harness on build-mac.
+- awaked: an unusable instance-lock file made startup exit before recovery, and the
+  watchdog fallback refused too (a regression from the second round); both now run
+  unlocked. Reproduced and fixed in the harness.
+- awaked: `pmset -g` output without the System-wide section counted as "persisted 0"
+  and could remove the marker; it is now unknown.
+- awaked: the marker was unlinked before `sleepnow` started (a crash in between lost the
+  sleep); grants could start while a `sleepnow` was running; a client that stopped
+  reading could grow the write buffer without bound (40 MB reproduced); refused
+  connections were logged unthrottled; ECONNABORTED paused the listener.
+- Watchdog: probes twice before kickstarting (boot race with recovery).
+- Installer: a failed daemon bootout or a failed `--recover` left the watchdog unloaded;
+  it is reloaded and the manual fix is printed. Unknown launchctl state counts as loaded.
+  The socket is created 0600 directly.
+- Client: a reply timeout now drops the connection (no second 15 s wait on RELEASE while
+  A is held, no desynchronised replies).
+- Engine/agent: due ticks run before queued commands (STATUS traffic could postpone
+  deadlines and A renewals); the snapshot is published before START/STOP reply; a lid
+  session started from idle ticks within 1 s; `--app` is polled every 2 s; capped
+  requests are refused by older agents; `awake start` retries once when an idle agent
+  closes without replying; dead stderr no longer ends a foreground session.
+- Menu bar: toggles could extend a session (`--max` re-based on now, wall-clock moves).
+- Platform: a failed thermal registration is retried instead of cached; status and
+  doctor also show the daemon's cooldown; `HELLO` rejects versions above u32.
+- B (gated): marker format `v2` for the uptime heartbeat (ADR-0008).
+
 ### Changed after review
 - The daemon runs `pmset sleepnow` after every involuntary lease end (client crash, stop or timeout), not only after guard and deadline revokes, so H9 can pass (ADR-0007).

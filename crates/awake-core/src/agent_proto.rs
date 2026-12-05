@@ -19,6 +19,13 @@ impl Message {
     pub fn push(&mut self, k: &str, v: impl ToString) {
         self.kv.push((k.to_string(), v.to_string()));
     }
+    /// Replaces the first value of `k` (or appends it).
+    pub fn set(&mut self, k: &str, v: impl ToString) {
+        match self.kv.iter_mut().find(|(kk, _)| kk == k) {
+            Some(e) => e.1 = v.to_string(),
+            None => self.push(k, v),
+        }
+    }
     pub fn get(&self, k: &str) -> Option<&str> {
         self.kv.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str())
     }

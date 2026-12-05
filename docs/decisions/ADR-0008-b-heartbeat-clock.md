@@ -11,9 +11,11 @@ closed, that puts the Mac straight back to sleep, although the owner is healthy.
 
 **Decision.** The `heartbeat` field holds `CLOCK_UPTIME_RAW` nanoseconds (which stop
 during sleep), written by the owner and compared by `recover_orphans` against
-`Platform::uptime_now()`. `started` stays on the monotonic clock. The format is
-unchanged, and the boot UUID check still guards against comparing values from another
-boot.
+`Platform::uptime_now()`. `started` stays on the monotonic clock. The marker version is
+bumped to `v2`, so a v1 marker (monotonic heartbeat) never parses as v2 and its age is
+never misread; an unparseable marker is handled as SPEC §7.1 says (lock free: unlink
+only; lock held: nothing). The boot UUID check still guards against comparing values
+from another boot.
 
 **Consequence.** "Hung" now means 60 s of awake time without a heartbeat. A stopped or
 hung owner is still cleared within about 70 s of awake time.

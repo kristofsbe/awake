@@ -307,3 +307,25 @@ fn signal_without_child_ends_with_130() {
     assert_eq!((end.reason.as_str(), end.exit_code), ("interrupted", 130));
     assert_eq!(p.count(), 0);
 }
+
+#[test]
+fn reapplied_request_never_extends_the_session() {
+    use awake_core::MonoNs;
+    let now = MonoNs::from_secs(10_000);
+    // `awake start -w PID --max 10m`, 9 minutes in: 60 s left, and it stays 60 s.
+    let orig = Request { end: EndRequest::Pid(42), max_secs: Some(600), ..Request::default() };
+    let r = crate::engine::current_request(&orig, Some(now.plus_secs(60)), now, 1_000_000);
+    assert_eq!(r.end, EndRequest::Pid(42));
+    assert_eq!(r.deadline, Some(EndRequest::For(60)));
+    // `-t 2h` with 30 min left (and a fraction): rounded down.
+    let orig = Request { end: EndRequest::For(7200), ..Request::default() };
+    let r = crate::engine::current_request(&orig, Some(now.plus_ms(1_800_900)), now, 1_000_000);
+    assert_eq!(r.end, EndRequest::For(1800));
+    // An `Until` keeps its wording, re-anchored on the time left.
+    let orig = Request { end: EndRequest::Until { wall_unix: 5, desc: "until stopped (daemon cap 12h)".into() }, ..Request::default() };
+    let r = crate::engine::current_request(&orig, Some(now.plus_secs(100)), now, 1_000_000);
+    assert_eq!(r.end, EndRequest::Until { wall_unix: 1_000_100, desc: "until stopped (daemon cap 12h)".into() });
+    // No deadline: unchanged.
+    let orig = Request::default();
+    assert_eq!(crate::engine::current_request(&orig, None, now, 1), orig);
+}

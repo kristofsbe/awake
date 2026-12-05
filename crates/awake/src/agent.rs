@@ -99,6 +99,19 @@ pub fn request_to_message(req: &Request, p: &dyn Platform) -> Message {
         }
         EndRequest::Command(_) => m.push("end", "command"),
     }
+    // A combined deadline uses distinct `end` values (`pid_capped`, `app_capped`): an older
+    // agent that does not know the cap keys then refuses the request ("bad START")
+    // instead of silently dropping the deadline.
+    if req.deadline.is_some() {
+        let capped = match m.get("end") {
+            Some("pid") => Some("pid_capped"),
+            Some("app") => Some("app_capped"),
+            _ => None,
+        };
+        if let Some(c) = capped {
+            m.set("end", c);
+        }
+    }
     match &req.deadline {
         Some(EndRequest::For(s)) => {
             m.push("cap_secs", s);
@@ -136,8 +149,8 @@ pub fn message_to_request(m: &Message) -> Result<Request> {
                 EndRequest::Until { wall_unix: w, desc }
             }
         },
-        "pid" => EndRequest::Pid(m.get("pid").and_then(|v| v.parse().ok()).ok_or_else(|| bad("pid"))?),
-        "app" => EndRequest::App(m.get("app").filter(|a| !a.is_empty()).ok_or_else(|| bad("app"))?.to_string()),
+        "pid" | "pid_capped" => EndRequest::Pid(m.get("pid").and_then(|v| v.parse().ok()).ok_or_else(|| bad("pid"))?),
+        "app" | "app_capped" => EndRequest::App(m.get("app").filter(|a| !a.is_empty()).ok_or_else(|| bad("app"))?.to_string()),
         "command" => return Err(Error::usage("`awake start -- CMD` is not supported: commands run in the foreground only")),
         other => return Err(bad(other)),
     };
@@ -146,6 +159,10 @@ pub fn message_to_request(m: &Message) -> Result<Request> {
         (None, Some(w)) => Some(EndRequest::Until { wall_unix: w, desc: m.get("cap_desc").unwrap_or("until deadline").to_string() }),
         (None, None) => None,
     };
+    let capped_end = matches!(m.get("end"), Some("pid_capped" | "app_capped"));
+    if capped_end != deadline.is_some() {
+        return Err(bad("cap fields and end value disagree"));
+    }
     Ok(Request {
         end,
         deadline,
@@ -300,6 +317,10 @@ pub fn is_running() -> bool {
     connect().is_some()
 }
 
+/// The agent closed the connection without answering (for example a headless agent
+/// that was exiting idle as the request arrived). Nothing was done; retrying is safe.
+pub const CLOSED_WITHOUT_REPLY: &str = "the agent closed the connection without replying";
+
 /// Sends one message to the agent and returns its `OK` reply.
 pub fn request(msg: &Message) -> Result<Message> {
     let mut s = connect().ok_or_else(|| Error::new(ErrorKind::Unavailable, "no awake agent is running"))?;
@@ -307,6 +328,9 @@ pub fn request(msg: &Message) -> Result<Message> {
     s.write_all(msg.to_line().as_bytes())?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line)?;
+    if line.is_empty() {
+        return Err(Error::new(ErrorKind::Unavailable, CLOSED_WITHOUT_REPLY));
+    }
     if let Some(rest) = line.strip_prefix("ERR ") {
         let (code, text) = rest.trim_end().split_once(' ').unwrap_or((rest.trim_end(), ""));
         return Err(Error::new(ErrorKind::from_code(code), decode(text).unwrap_or_else(|| text.to_string())));
@@ -363,6 +387,8 @@ mod tests {
             max_secs: Some(7200),
         };
         let m = request_to_message(&req, &MacPlatform::new());
+        // An older agent must refuse a capped request, not drop the cap.
+        assert_eq!(m.get("end"), Some("app_capped"));
         let back = message_to_request(&Message::parse(&m.to_line()).unwrap()).unwrap();
         assert_eq!(back, req);
     }

@@ -10,6 +10,7 @@ use crate::bowner::{self, BOwner};
 use crate::cclient::{self, CLease};
 use crate::snapshot::Snapshot;
 use crate::state;
+use std::io::Write as _;
 use awake_core::cooldown::{Cooldown, lid_block_reason};
 use awake_core::guards::{self, COOLDOWN_SECS};
 use awake_core::platform::{Platform, unix_secs};
@@ -68,7 +69,7 @@ pub struct EndInfo {
 
 struct Active {
     spec: SessionSpec,
-    /// The request with `For` deadlines made absolute (for re-applying toggles).
+    /// The request as started (for re-applying toggles; see [`current_request`]).
     req: Option<Request>,
     generation: u64,
     started_wall: u64,
@@ -231,7 +232,9 @@ fn should_forward(sig: i32) -> bool {
 impl Engine {
     fn print(&self, msg: &str) {
         if let Mode::Foreground { quiet: false } = self.mode {
-            eprintln!("{msg}");
+            // Never panic on a dead stderr (closed pipe or terminal): that would end
+            // the session early.
+            let _ = writeln!(std::io::stderr(), "{msg}");
         }
     }
 
@@ -247,22 +250,32 @@ impl Engine {
                 let left = Duration::from_nanos(d.0.saturating_sub(self.p.mono_now().0));
                 wait = wait.min(left);
             }
+            // A due tick runs before any queued command: a steady stream of requests
+            // (STATUS refreshes) must never postpone deadlines, guards or A renewals.
+            if wait.is_zero() {
+                if self.tick() == Flow::Exit {
+                    return;
+                }
+                let tick = match &self.active {
+                    Some(a) if a.spec.lid.is_lid() => Duration::from_secs(1),
+                    // `--app` is polled every 2 s (SPEC §6.1).
+                    Some(a) if matches!(a.spec.end, EndCondition::AppName(_)) => Duration::from_secs(2),
+                    _ => Duration::from_secs(5),
+                };
+                next_tick = Instant::now() + tick;
+                continue;
+            }
             match self.rx.recv_timeout(wait) {
                 Ok(cmd) => {
                     if self.handle(cmd) == Flow::Exit {
                         return;
                     }
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.tick() == Flow::Exit {
-                        return;
+                    // A lid session just started from an idle (5 s) cadence: tick within 1 s.
+                    if self.active.as_ref().is_some_and(|a| a.spec.lid.is_lid()) {
+                        next_tick = next_tick.min(Instant::now() + Duration::from_secs(1));
                     }
-                    let tick = match &self.active {
-                        Some(a) if a.spec.lid.is_lid() => Duration::from_secs(1),
-                        _ => Duration::from_secs(5),
-                    };
-                    next_tick = Instant::now() + tick;
                 }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.end_session("stopped");
                     return;
@@ -276,8 +289,10 @@ impl Engine {
             Cmd::Start(req, reply) => {
                 let r = self.start(req);
                 let failed = r.is_err();
-                let _ = reply.send(r);
+                // Publish first: whoever gets the reply must already see the session
+                // (the headless agent's idle exit reads the snapshot).
                 self.publish();
+                let _ = reply.send(r);
                 if failed && matches!(self.mode, Mode::Foreground { .. }) && self.active.is_none() {
                     return Flow::Exit;
                 }
@@ -285,8 +300,8 @@ impl Engine {
             }
             Cmd::Stop(reply) => {
                 self.end_session("stopped");
-                let _ = reply.send(());
                 self.publish();
+                let _ = reply.send(());
                 self.foreground_done("stopped", 0)
             }
             Cmd::DisplayOff(reply) => {
@@ -430,7 +445,7 @@ impl Engine {
             // session cannot hold a closed lid, the daemon sleeps after the verified clear.
             self.release(old, false, !spec.lid.is_lid());
         }
-        active.req = Some(absolute_request(&req, wall));
+        active.req = Some(req.clone());
         self.active = Some(active);
 
         // Watchers and the command child.
@@ -756,7 +771,7 @@ impl Engine {
             let w = guards::warning(&a.spec.guards, a.last_power_valid.as_ref(), th);
             if w != a.warning {
                 if let (Some(text), Mode::Foreground { quiet: false }) = (&w, mode) {
-                    eprintln!("awake: warning: {text}");
+                    let _ = writeln!(std::io::stderr(), "awake: warning: {text}");
                 }
                 a.warning = w;
             }
@@ -858,6 +873,7 @@ impl Engine {
             s.b_asserted = a.b.is_some();
             s.c_lease = a.c.as_ref().map(|c| c.lease);
             s.request = a.req.clone();
+            s.request_deadline = a.spec.effective_deadline();
             s.unexpected_sleeps = a.sleep.events;
         } else {
             s.display = DisplayPolicy::MaySleep.as_str().to_string();
@@ -869,14 +885,34 @@ impl Engine {
     }
 }
 
-/// `For(s)` (as the end or the combined deadline) becomes `Until` the same absolute
-/// time, so re-applying the request later keeps the original deadline.
-fn absolute_request(req: &Request, wall: u64) -> Request {
-    let abs = |e: &EndRequest| match e {
-        EndRequest::For(s) => EndRequest::Until { wall_unix: wall + s, desc: format!("until {}", localtime::hm_string((wall + s) as i64)) },
-        other => other.clone(),
-    };
-    Request { end: abs(&req.end), deadline: req.deadline.as_ref().map(abs), ..req.clone() }
+/// The active session as a request that, started now, ends no later than the running
+/// one: every deadline and cap (`-t`, `--until`, `--max`, the lid cap) becomes the time
+/// left on the monotonic clock. Re-applying a toggle can therefore never extend the
+/// session, also not when the wall clock moves.
+///
+/// Evaluated when the toggle is clicked (not when the snapshot was published), with the
+/// session's absolute monotonic deadline from the snapshot.
+pub fn current_request(orig: &Request, deadline: Option<awake_core::MonoNs>, now: awake_core::MonoNs, wall_now: u64) -> Request {
+    let mut r = orig.clone();
+    if let Some(d) = deadline {
+        // Rounded down: re-applying must not add even a fraction of a second.
+        let left = (d.0.saturating_sub(now.0) / NS_PER_SEC).max(1);
+        match r.end {
+            EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_) => r.deadline = Some(EndRequest::For(left)),
+            // Keep an `Until`'s wording (the menu's "until stopped"), re-anchored on the
+            // time left rather than the original wall time.
+            EndRequest::Until { ref desc, .. } => {
+                r.end = EndRequest::Until { wall_unix: wall_now + left, desc: desc.clone() };
+                r.deadline = None;
+            }
+            _ => {
+                r.end = EndRequest::For(left);
+                r.deadline = None;
+            }
+        }
+        r.max_secs = r.max_secs.map(|_| left.max(60));
+    }
+    r
 }
 
 pub fn describe_end(reason: &str) -> String {

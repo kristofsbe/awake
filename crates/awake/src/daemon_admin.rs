@@ -75,14 +75,36 @@ fn bootout_and_wait(label: &str) -> Result<(), String> {
     }
 }
 
+/// Stops the watchdog, then the daemon. If the daemon cannot be stopped, the watchdog is
+/// loaded again before returning the error: a live daemon must never be left without it.
+fn stop_both() -> Result<(), String> {
+    bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG)?;
+    if let Err(e) = bootout_and_wait(paths::LABEL_DAEMON) {
+        if Path::new(paths::DAEMON_WATCHDOG_PLIST).exists() {
+            let _ = exec::launchctl(&["bootstrap", "system", paths::DAEMON_WATCHDOG_PLIST]);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn run_recover(bin: &Path) -> Result<(), String> {
     let c = std::ffi::CString::new(bin.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let out = exec::run_bounded(&c, &["--recover"], true, Duration::from_secs(40)).map_err(|e| format!("{}: {e}", bin.display()))?;
-    if out.success() {
-        Ok(())
-    } else {
-        Err(format!("{} --recover exited {:?}", bin.display(), out.exit_code()))
+    let r = match exec::run_bounded(&c, &["--recover"], true, Duration::from_secs(40)) {
+        Ok(out) if out.success() => return Ok(()),
+        Ok(out) => format!("{} --recover exited {:?}", bin.display(), out.exit_code()),
+        Err(e) => format!("{} --recover: {e}", bin.display()),
+    };
+    // Both jobs are stopped at this point: put the watchdog back (its fallback keeps
+    // retrying the disable every 30 s while the daemon is not loaded) and tell the user.
+    if Path::new(paths::DAEMON_WATCHDOG_PLIST).exists() {
+        let _ = exec::launchctl(&["bootstrap", "system", paths::DAEMON_WATCHDOG_PLIST]);
     }
+    let live = awake_platform::iokit::root_bool("SleepDisabled").map_or("unknown", |b| if b { "1" } else { "0" });
+    Err(format!(
+        "{r}; SleepDisabled is {live} and the C marker is kept. Clear it by hand: sudo pmset -a disablesleep 0 (then rm \"{}\")",
+        paths::C_MARKER
+    ))
 }
 
 fn awaked_beside_me() -> Result<PathBuf, String> {
@@ -119,15 +141,16 @@ fn install(uid: Option<u32>) -> Result<(), String> {
         files::verify_root_ancestors(Path::new(p))?;
     }
     // 4. Existing install: bootout, then recovery with the new binary.
-    let had = Path::new(paths::DAEMON_PLIST).exists() || job_loaded(paths::LABEL_DAEMON);
+    let had = Path::new(paths::DAEMON_PLIST).exists() || job_state(paths::LABEL_DAEMON) != Some(false);
     if had {
         println!("… existing install found: stopping it");
-        bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG)?;
-        bootout_and_wait(paths::LABEL_DAEMON)?;
-        if Path::new(paths::C_MARKER).exists() {
-            println!("… C marker present: running the recovery path");
-            run_recover(&src)?;
-        }
+    }
+    // Always: a watchdog-only leftover, or a job whose state launchctl cannot report,
+    // must be stopped too (stop_both returns at once for jobs that are not loaded).
+    stop_both()?;
+    if Path::new(paths::C_MARKER).exists() {
+        println!("… C marker present: running the recovery path");
+        run_recover(&src)?;
     }
     // 5. Files.
     install_file(&bytes, Path::new(paths::DAEMON_BIN), 0o755)?;
@@ -185,8 +208,7 @@ fn install(uid: Option<u32>) -> Result<(), String> {
 }
 
 fn uninstall() -> Result<(), String> {
-    bootout_and_wait(paths::LABEL_DAEMON_WATCHDOG)?;
-    bootout_and_wait(paths::LABEL_DAEMON)?;
+    stop_both()?;
     if Path::new(paths::C_MARKER).exists() {
         println!("… C marker present: running the disable path");
         let bin = if Path::new(paths::DAEMON_BIN).exists() { PathBuf::from(paths::DAEMON_BIN) } else { awaked_beside_me()? };

@@ -61,6 +61,12 @@ pub fn run() -> i32 {
     if daemon_answers() {
         return 0;
     }
+    // At boot both jobs start together: give a daemon that is still starting (and
+    // running recovery) one more chance before killing it.
+    std::thread::sleep(Duration::from_secs(5));
+    if daemon_answers() {
+        return 0;
+    }
     let job = job_state();
     if job != Job::NotLoaded {
         log::warn("watchdog_kickstart", &format!("reason=no_status_reply job={job:?}"));

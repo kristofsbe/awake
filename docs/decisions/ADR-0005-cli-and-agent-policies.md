@@ -20,12 +20,17 @@
   and "uses the daemon cap (12 h)" (in the text); the text wins. The status line says
   "daemon cap".
 - **Menu toggles re-apply the active session's own request**: the end condition (PID,
-  app, or the same absolute deadline) and any custom guards from `awake start` are kept;
-  only the display and lid toggles change.
+  app) and any custom guards from `awake start` are kept; every deadline and cap becomes
+  the time left on the monotonic clock at the moment of the click (rounded down), so a
+  toggle never extends a session. In the last minute of a C session a toggle is refused
+  (C sessions last at least 1 min) rather than extending it.
 - **The agent socket protocol** sends `-t` as `end=deadline deadline_wall=<unix>` plus a
   `desc=` key (for example `for 4h`) so status keeps the original wording, and `secs=`
   with the exact length (re-deriving it from whole wall seconds could drop `-t 1m` under
-  C's 1 min minimum). A combined deadline travels as `cap_secs=`/`cap_wall=`/`cap_desc=`.
+  C's 1 min minimum). A combined deadline travels as `cap_secs=`/`cap_wall=`/`cap_desc=`
+  with `end=pid_capped` or `end=app_capped`, so an older agent refuses it ("bad START")
+  instead of dropping the deadline. If the agent closes the connection without a reply
+  (a headless agent exiting idle), `awake start` starts a new one and sends again once.
 - **The headless agent never idles out while a request is in flight** (a C grant can
   take seconds); requests and the idle-exit check share a lock. `ERR` replies are
   `ERR <code> <percent-encoded text>`.

@@ -222,8 +222,10 @@ impl MenuTarget {
     fn reapply(&self) {
         let snap = self.ivars().h.snapshot();
         if snap.active
-            && let Some(mut req) = snap.request
+            && let Some(orig) = snap.request.as_ref()
         {
+            let wall = awake_core::platform::unix_secs(std::time::SystemTime::now());
+            let mut req = crate::engine::current_request(orig, snap.request_deadline, awake_platform::clock::mono_now(), wall);
             let lid = self.lid_mode();
             let c_pseudo = matches!(&req.end, EndRequest::Until { desc, .. } if desc.starts_with(C_UNTIL_STOPPED_DESC));
             if lid == LidMode::NoSleep && req.end == EndRequest::Indefinite {

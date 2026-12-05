@@ -109,7 +109,13 @@ impl Conn {
                     self.revoked = Some(r.clone());
                     return Err(Error::daemon(format!("awaked closed the connection: {r}")));
                 }
-                Err(RecvTimeoutError::Timeout) => return Err(Error::daemon("awaked did not reply in time")),
+                Err(RecvTimeoutError::Timeout) => {
+                    // The reply may still arrive later and desynchronise the framing, and a
+                    // hung daemon would make RELEASE wait again: treat the connection as
+                    // lost (dropping it closes the socket; the daemon then ends the lease).
+                    self.revoked = Some("reply timeout".into());
+                    return Err(Error::daemon("awaked did not reply in time"));
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(Error::daemon("awaked connection lost")),
             }
         }

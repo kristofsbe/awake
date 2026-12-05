@@ -41,6 +41,8 @@ const MAX_ACCEPTS_PER_WAKE: usize = 16;
 const IDLE_NS: u64 = 60 * NS_PER_SEC;
 /// The STATUS `pmset -g` child is killed after this (SPEC §5.1 child timeout).
 const STATUS_CHILD_TIMEOUT_NS: u64 = 5 * NS_PER_SEC;
+/// A client that does not read its replies is dropped once this much is queued.
+const MAX_WBUF: usize = 64 * 1024;
 const HELLO_DEADLINE_NS: u64 = 2 * NS_PER_SEC;
 const WRITE_DEADLINE_NS: u64 = 2 * NS_PER_SEC;
 const ARM_FRESH_NS: u64 = 10 * NS_PER_SEC;
@@ -101,8 +103,10 @@ pub struct Daemon {
     listen_paused_until: Option<MonoNs>,
     unauthorized_count: u64,
     unauthorized_logged_at: Option<MonoNs>,
-    /// Single-instance lock (held for the process lifetime).
-    _instance_lock: std::fs::File,
+    refused_logged_at: Option<MonoNs>,
+    /// Single-instance lock (held for the process lifetime; `None` if the lock file was
+    /// unusable, in which case the daemon runs unlocked rather than skip recovery).
+    _instance_lock: Option<std::fs::File>,
     foreign_logged: bool,
     shutting_down: Option<MonoNs>,
 }
@@ -125,7 +129,7 @@ fn sleep_after(reason: &str) -> bool {
 }
 
 impl Daemon {
-    pub fn new(instance_lock: std::fs::File) -> std::io::Result<Daemon> {
+    pub fn new(instance_lock: Option<std::fs::File>) -> std::io::Result<Daemon> {
         let (conf, conf_error) = match std::fs::read_to_string(dpaths::conf()) {
             Ok(t) => match DaemonConf::parse(&t) {
                 Ok(c) => (Some(c), None),
@@ -140,7 +144,14 @@ impl Daemon {
         files::ensure_dir_mode(Path::new(&dpaths::support_dir()), 0o755)?;
         // Safe to unlink: we hold the single-instance lock, so no other daemon owns it.
         let _ = std::fs::remove_file(dpaths::sock());
-        let listener = UnixListener::bind(dpaths::sock())?;
+        // Create the socket 0600 from the start (no window in which it is connectable by
+        // others before the chmod below). Single-threaded here, so the umask is ours.
+        // SAFETY: umask has no failure mode.
+        let old_umask = unsafe { libc::umask(0o177) };
+        let bound = UnixListener::bind(dpaths::sock());
+        // SAFETY: as above.
+        unsafe { libc::umask(old_umask) };
+        let listener = bound?;
         // Only the allowed user (and root, which bypasses permissions) can connect:
         // other local users get EACCES from connect() and never reach the event loop.
         // getpeereid at accept stays the authorization check. Without a valid conf (or in
@@ -187,6 +198,7 @@ impl Daemon {
             listen_paused_until: None,
             unauthorized_count: 0,
             unauthorized_logged_at: None,
+            refused_logged_at: None,
             _instance_lock: instance_lock,
             foreign_logged: false,
             shutting_down: None,
@@ -252,6 +264,8 @@ impl Daemon {
             let (stream, _) = match self.listener.accept() {
                 Ok(s) => s,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                // A peer that reset before accept, or a signal: just move on.
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ECONNABORTED | libc::EINTR | libc::EPROTO)) => continue,
                 Err(e) => {
                     // EMFILE and friends: the level-triggered listener would fire again
                     // at once. Pause it for a second (re-added from the timer).
@@ -282,7 +296,11 @@ impl Daemon {
             }
             let limit = if uid == 0 { MAX_CONNS + ROOT_EXTRA_CONNS } else { MAX_CONNS };
             if self.clients.len() >= limit || self.shutting_down.is_some() {
-                log::warn("conn_refused", &format!("uid={uid} reason=limit"));
+                let t = now();
+                if self.refused_logged_at.is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC) {
+                    log::warn("conn_refused", &format!("uid={uid} reason=limit"));
+                    self.refused_logged_at = Some(t);
+                }
                 continue;
             }
             let pid = sock::peer_pid(fd).unwrap_or(-1);
@@ -364,7 +382,8 @@ impl Daemon {
             }
         }
         for raw in lines {
-            if !self.clients.contains_key(&id) {
+            // Gone, or being closed: nothing more from this client is processed.
+            if self.clients.get(&id).is_none_or(|c| c.close_after_flush) {
                 break;
             }
             let body = &raw[..raw.len() - usize::from(raw.last() == Some(&b'\n'))];
@@ -387,8 +406,16 @@ impl Daemon {
     }
 
     fn send(&mut self, id: usize, line: &str) {
-        if let Some(c) = self.clients.get_mut(&id) {
-            c.wbuf.extend_from_slice(line.as_bytes());
+        let over = match self.clients.get_mut(&id) {
+            Some(c) => {
+                c.wbuf.extend_from_slice(line.as_bytes());
+                c.wbuf.len() > MAX_WBUF
+            }
+            None => return,
+        };
+        if over {
+            self.drop_client(id, "wbuf_overflow");
+            return;
         }
         self.flush(id);
     }
@@ -441,7 +468,11 @@ impl Daemon {
     fn close_after_flush(&mut self, id: usize) {
         let empty = match self.clients.get_mut(&id) {
             Some(c) => {
-                c.close_after_flush = true;
+                if !c.close_after_flush {
+                    c.close_after_flush = true;
+                    // Stop reading: only the pending reply is still flushed.
+                    self.kq.del_read(c.stream.as_raw_fd());
+                }
                 c.wbuf.is_empty()
             }
             None => return,
@@ -616,8 +647,8 @@ impl Daemon {
             self.send(id, &err_line(ErrCode::Busy, "another lease is active"));
             return;
         }
-        if !self.writer.is_idle() || self.shutting_down.is_some() {
-            self.send(id, &err_line(ErrCode::Recovering, "the SleepDisabled writer is busy or recovering"));
+        if !self.writer.is_idle() || self.writer.needs_fast_tick() || self.shutting_down.is_some() {
+            self.send(id, &err_line(ErrCode::Recovering, "the SleepDisabled writer is busy, recovering, or putting the Mac to sleep"));
             return;
         }
         let cap = conf.max_session_secs();

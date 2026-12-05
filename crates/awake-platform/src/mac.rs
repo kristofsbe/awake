@@ -28,13 +28,21 @@ fn pmset_ok(args: &[&str]) -> Result<()> {
 
 /// Raw thermal notify state (`None` if the notify calls fail).
 pub fn thermal_raw() -> Option<u64> {
-    static TOKEN: OnceLock<Option<i32>> = OnceLock::new();
-    let token = (*TOKEN.get_or_init(|| {
-        let mut t: i32 = 0;
-        // SAFETY: valid NUL-terminated name and out pointer.
-        let r = unsafe { sys::notify_register_check(sys::THERMAL_PRESSURE_NOTIFY_NAME.as_ptr(), &mut t) };
-        (r == sys::NOTIFY_STATUS_OK).then_some(t)
-    }))?;
+    // Only a successful registration is cached: an early failure (e.g. at boot) is
+    // retried on the next call instead of reporting Unknown for the process lifetime.
+    static TOKEN: OnceLock<i32> = OnceLock::new();
+    let token = match TOKEN.get() {
+        Some(t) => *t,
+        None => {
+            let mut t: i32 = 0;
+            // SAFETY: valid NUL-terminated name and out pointer.
+            let r = unsafe { sys::notify_register_check(sys::THERMAL_PRESSURE_NOTIFY_NAME.as_ptr(), &mut t) };
+            if r != sys::NOTIFY_STATUS_OK {
+                return None;
+            }
+            *TOKEN.get_or_init(|| t)
+        }
+    };
     let mut state: u64 = 0;
     // SAFETY: valid token and out pointer.
     let r = unsafe { sys::notify_get_state(token, &mut state) };

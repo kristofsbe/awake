@@ -45,11 +45,18 @@ fn start(args: cli::RunArgs) -> i32 {
         eprintln!("awake: {e}");
         return e.exit_code();
     }
-    if let Err(e) = agent::ensure_running() {
-        eprintln!("awake: {e}");
-        return e.exit_code();
-    }
-    match agent::request(&agent::request_to_message(&req, &p)) {
+    let msg = agent::request_to_message(&req, &p);
+    let send = || agent::ensure_running().and_then(|()| agent::request(&msg));
+    // A headless agent that was idling out as we connected answers nothing: start a
+    // fresh one and send again (the request was never applied).
+    let r = match send() {
+        Err(e) if e.msg == agent::CLOSED_WITHOUT_REPLY => {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            send()
+        }
+        r => r,
+    };
+    match r {
         Ok(m) => {
             if !args.quiet {
                 println!("{} (background)", m.get("line").unwrap_or("awake: started"));

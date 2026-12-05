@@ -127,7 +127,11 @@ pub fn sync_disable() -> Result<()> {
     match try_instance_lock() {
         Ok(Some(_lock)) => sync_disable_locked(),
         Ok(None) => Err(Error::internal("another awaked instance is running; not writing SleepDisabled")),
-        Err(e) => Err(Error::internal(format!("instance lock: {e}"))),
+        // An unusable lock file must never block clearing SleepDisabled.
+        Err(e) => {
+            log::error("instance_lock_unusable", &format!("err={} action=continue_unlocked", log::field(&e.to_string())));
+            sync_disable_locked()
+        }
     }
 }
 

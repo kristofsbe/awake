@@ -5,8 +5,16 @@ use awake_core::kv;
 use awake_core::types::LidReliability;
 use awake_platform::{files, paths};
 
+/// The later of the user's cooldown and the daemon's (`/Library/Application
+/// Support/awake/cooldown`, world-readable): a C guard trip whose client died before the
+/// revoke event still shows up in status and doctor.
 pub fn load_cooldown() -> Option<Cooldown> {
-    files::read_small(&paths::user_cooldown()).ok().and_then(|s| Cooldown::parse(&s))
+    let user = files::read_small(&paths::user_cooldown()).ok().and_then(|s| Cooldown::parse(&s));
+    let daemon = files::read_small(std::path::Path::new(paths::DAEMON_COOLDOWN)).ok().and_then(|s| Cooldown::parse(&s));
+    match (user, daemon) {
+        (Some(a), Some(b)) => Some(if b.until_unix > a.until_unix { b } else { a }),
+        (a, b) => a.or(b),
+    }
 }
 
 pub fn save_cooldown(c: &Cooldown) {

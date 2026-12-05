@@ -38,6 +38,8 @@ pub struct Snapshot {
     /// relative deadlines made absolute, so the menu can re-apply toggles without
     /// changing the end condition or the guards.
     pub request: Option<awake_core::session::Request>,
+    /// In-process only: the session's effective monotonic deadline, if any.
+    pub request_deadline: Option<awake_core::MonoNs>,
 }
 
 fn ob(v: Option<bool>) -> &'static str {
@@ -114,6 +116,7 @@ impl Snapshot {
             c_lease: m.get("c_lease").and_then(|v| v.parse().ok()),
             child_pid: None,
             request: None,
+            request_deadline: None,
         }
     }
 

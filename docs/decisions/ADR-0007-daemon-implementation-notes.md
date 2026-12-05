@@ -52,7 +52,22 @@
 - **Single instance:** the daemon holds `flock` on `/var/run/awake/awaked.lock` before it
   touches the socket or the marker; a second instance exits 1. `--watchdog` and
   `--recover` take the same lock for their synchronous disable, so there is only ever
-  one writer.
+  one writer. Only a lock *held by another process* refuses: if the lock file cannot be
+  opened at all, the daemon and the synchronous disable run unlocked, because recovery
+  must never be blocked.
+- **`sleepnow` starts before the marker is unlinked** (after the clear is verified), so a
+  daemon crash in between still leaves the marker and the restart sleeps again. While a
+  `sleepnow` is running or owed a retry, grants get `ERR recovering`.
+- **Persisted `SleepDisabled` = 0 needs the `System-wide power settings:` header** in
+  `pmset -g`; output with only the "Currently in use" section is `unknown` (pmset prints
+  the two sections independently).
+- **Clients that do not read** are dropped once 64 KiB of replies are queued; a client
+  being closed is no longer read; `conn_refused` is rate-limited; only resource errors
+  (EMFILE, ENFILE, ENOBUFS…) pause the listener (ECONNABORTED and EINTR do not).
+- **The watchdog probes twice, 5 s apart, before `kickstart -k`**: at boot both jobs start
+  together and the daemon may still be binding its socket or running recovery.
+- **A failed `--recover` during install or uninstall** reloads the watchdog (its fallback
+  keeps retrying the disable while the daemon is not loaded) and prints the manual fix.
 - **A RENEW or MODIFY after the TTL or deadline** (before the 1 s tick noticed) ends the
   lease (`EVENT revoked`) instead of reviving it.
 - **The STATUS `pmset -g` child** has its own 5 s timeout measured from its spawn; a

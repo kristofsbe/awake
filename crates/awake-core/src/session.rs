@@ -322,6 +322,14 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
         };
         end_desc = format!("{end_desc}, {dd}");
     }
+    // `-t 4h --max 2h` (lid off): the cap ends it first; say so.
+    if let (Some(h), Some(r), None) = (hard_deadline, requested, &req.deadline)
+        && h < now.plus_secs(r)
+        && let Some(m) = guards.max_secs
+    {
+        end_wall_unix = Some(now_wall_unix + m);
+        end_desc = format!("{end_desc} (capped at {})", format_duration(m));
+    }
     let mut spec = SessionSpec {
         end,
         display: req.display,

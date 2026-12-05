@@ -6,13 +6,12 @@ use crate::types::Tri;
 /// `SleepDisabled` as persisted in PowerManagement preferences, from `pmset -g`.
 ///
 /// - a line whose tokens are exactly `["SleepDisabled", "1"]` ⇒ `Yes`
-/// - `["SleepDisabled", "0"]`, or no such line in recognisable output ⇒ `No`
-/// - a malformed `SleepDisabled` line, or output that is not `pmset -g` output ⇒ `Unknown`
+/// - `["SleepDisabled", "0"]`, or no such line under a `System-wide power settings:`
+///   header ⇒ `No`
+/// - a malformed `SleepDisabled` line, or output without that header (pmset prints the
+///   "Currently in use" section independently, so its presence proves nothing) ⇒ `Unknown`
 pub fn parse_sleep_disabled(output: &str) -> Tri {
-    let recognised = output.lines().any(|l| {
-        let t = l.trim();
-        t.starts_with("System-wide power settings") || t.starts_with("Currently in use")
-    });
+    let recognised = output.lines().any(|l| l.trim().starts_with("System-wide power settings"));
     let mut found = None;
     for line in output.lines() {
         let toks: Vec<&str> = line.split_whitespace().collect();
@@ -88,7 +87,9 @@ mod tests {
         assert_eq!(parse_sleep_disabled("garbage\nmore garbage"), Tri::Unknown);
         assert_eq!(parse_sleep_disabled("Currently in use:\n SleepDisabled yes\n"), Tri::Unknown);
         assert_eq!(parse_sleep_disabled("Currently in use:\n SleepDisabled\t1\n SleepDisabled\t0\n"), Tri::Unknown);
-        assert_eq!(parse_sleep_disabled("Currently in use:\n SleepDisabledX\t1\n"), Tri::No);
+        assert_eq!(parse_sleep_disabled("System-wide power settings:\n SleepDisabledX\t1\n"), Tri::No);
+        // Without the System-wide section the persisted value is unknown, not cleared.
+        assert_eq!(parse_sleep_disabled("Currently in use:\n sleep 1\n"), Tri::Unknown);
     }
 
     #[test]
