@@ -1,5 +1,7 @@
 # awake
 
+[![CI](https://github.com/kristofsbe/awake/actions/workflows/ci.yml/badge.svg)](https://github.com/kristofsbe/awake/actions/workflows/ci.yml)
+
 A small, fail-safe macOS keep-awake utility written in Rust for Apple Silicon. It provides a CLI, a native menu bar app, and an optional root daemon (`awaked`) for keeping a MacBook awake with the lid closed—designed so crashes, hangs, reboots, low battery, or high thermal pressure never leave your Mac stuck awake. For full design details, see [`docs/SPEC.md`](docs/SPEC.md).
 
 <p>
@@ -163,6 +165,7 @@ Remaining hardware and manual tests:
 ## Development
 
 ```sh
+cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo tree -p awaked -e normal                          # policy: only libc + workspace crates
@@ -170,6 +173,8 @@ AWAKE_FORCE_B=1 cargo build --release                   # B test build (hardware
 ```
 
 Debug builds include non-root daemon testing overrides ([`docs/decisions/ADR-0006-debug-dev-harness.md`](docs/decisions/ADR-0006-debug-dev-harness.md)); release builds contain none.
+
+CI runs the format, lint, test and dependency checks on every push. Security reports: see [`SECURITY.md`](SECURITY.md).
 
 **Project layout:**
 - `crates/awake-sys` — raw Darwin/IOKit/CoreFoundation FFI bindings

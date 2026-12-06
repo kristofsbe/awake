@@ -1,0 +1,5 @@
+# Formatting-only commits. GitHub's blame view skips these automatically;
+# locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Apply cargo fmt (default rustfmt settings)
+769ad79c2e6a3d15d7909a0e0e25df7333846b4d

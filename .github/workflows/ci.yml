@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest   # Apple Silicon
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: awaked dependency policy (libc + workspace crates only)
+        run: |
+          extra=$(cargo tree -p awaked -e normal --prefix none \
+            | awk '{print $1}' | sort -u \
+            | grep -vxE 'awaked|awake-core|awake-platform|awake-sys|libc' || true)
+          if [ -n "$extra" ]; then echo "unexpected dependencies:"; echo "$extra"; exit 1; fi
+      - name: Release build
+        run: cargo build --release --workspace
