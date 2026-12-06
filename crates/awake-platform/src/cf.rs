@@ -32,13 +32,25 @@ impl Drop for CfOwned {
 pub fn cfstr(s: &str) -> CfOwned {
     let c = CString::new(s.replace('\0', "")).unwrap_or_default();
     // SAFETY: valid NUL-terminated UTF-8; the result is a +1 reference.
-    let p = unsafe { sys::CFStringCreateWithCString(sys::kCFAllocatorDefault, c.as_ptr(), sys::kCFStringEncodingUTF8) };
+    let p = unsafe {
+        sys::CFStringCreateWithCString(
+            sys::kCFAllocatorDefault,
+            c.as_ptr(),
+            sys::kCFStringEncodingUTF8,
+        )
+    };
     CfOwned::new(p).expect("CFStringCreateWithCString returned NULL")
 }
 
 pub fn cf_i64(v: i64) -> CfOwned {
     // SAFETY: points at a live i64 of the declared type.
-    let p = unsafe { sys::CFNumberCreate(sys::kCFAllocatorDefault, sys::kCFNumberSInt64Type, &v as *const i64 as *const c_void) };
+    let p = unsafe {
+        sys::CFNumberCreate(
+            sys::kCFAllocatorDefault,
+            sys::kCFNumberSInt64Type,
+            &v as *const i64 as *const c_void,
+        )
+    };
     CfOwned::new(p).expect("CFNumberCreate returned NULL")
 }
 
@@ -56,10 +68,20 @@ pub unsafe fn to_string(p: sys::CFTypeRef) -> Option<String> {
             return None;
         }
         let mut buf = vec![0i8; 1024];
-        if sys::CFStringGetCString(p, buf.as_mut_ptr(), buf.len() as sys::CFIndex, sys::kCFStringEncodingUTF8) == 0 {
+        if sys::CFStringGetCString(
+            p,
+            buf.as_mut_ptr(),
+            buf.len() as sys::CFIndex,
+            sys::kCFStringEncodingUTF8,
+        ) == 0
+        {
             return None;
         }
-        Some(std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+        Some(
+            std::ffi::CStr::from_ptr(buf.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }
 
@@ -90,7 +112,12 @@ pub unsafe fn to_i64(p: sys::CFTypeRef) -> Option<i64> {
             return None;
         }
         let mut v: i64 = 0;
-        if sys::CFNumberGetValue(p, sys::kCFNumberSInt64Type, &mut v as *mut i64 as *mut c_void) == 0 {
+        if sys::CFNumberGetValue(
+            p,
+            sys::kCFNumberSInt64Type,
+            &mut v as *mut i64 as *mut c_void,
+        ) == 0
+        {
             return None;
         }
         Some(v)

@@ -21,7 +21,13 @@ pub fn run() -> i32 {
     // Session.
     match agent::status() {
         Some(s) if s.active => {
-            let mut line = format!("active — {} · {}", s.end_desc, awake_core::session::DisplayPolicy::parse(&s.display).map(|d| d.describe()).unwrap_or(""));
+            let mut line = format!(
+                "active — {} · {}",
+                s.end_desc,
+                awake_core::session::DisplayPolicy::parse(&s.display)
+                    .map(|d| d.describe())
+                    .unwrap_or("")
+            );
             if let Some(r) = s.remaining_secs {
                 line.push_str(&format!(" · {} left", format_duration(r)));
             }
@@ -36,22 +42,46 @@ pub fn run() -> i32 {
             println!("Unexpected sleeps:    {}", s.unexpected_sleeps);
         }
         Some(s) => {
-            println!("Session:              none (agent idle{})", s.last_end.map(|r| format!("; last ended: {r}")).unwrap_or_default());
+            println!(
+                "Session:              none (agent idle{})",
+                s.last_end
+                    .map(|r| format!("; last ended: {r}"))
+                    .unwrap_or_default()
+            );
         }
-        None => println!("Session:              none (no agent running; foreground `awake run` sessions are not listed)"),
+        None => println!(
+            "Session:              none (no agent running; foreground `awake run` sessions are not listed)"
+        ),
     }
 
     // Real state.
     match p.power() {
-        Ok(pi) => println!("Power:                {}{}", pi.describe(), if pi.is_valid() { "" } else { " (telemetry invalid)" }),
+        Ok(pi) => println!(
+            "Power:                {}{}",
+            pi.describe(),
+            if pi.is_valid() {
+                ""
+            } else {
+                " (telemetry invalid)"
+            }
+        ),
         Err(e) => println!("Power:                unknown ({e})"),
     }
     println!("Thermal:              {}", p.thermal());
-    println!("Lid closed:           {} · desktop mode: {}", yn(p.lid_closed()), yn(p.desktop_mode()));
+    println!(
+        "Lid closed:           {} · desktop mode: {}",
+        yn(p.lid_closed()),
+        yn(p.desktop_mode())
+    );
     match exec::pmset(&["-g", "assertions"], true) {
         Ok(out) => {
             let sum = pmset::parse_assertion_summary(&out.stdout);
-            let get = |k: &str| sum.iter().find(|(n, _)| n == k).map(|(_, v)| *v).unwrap_or(0);
+            let get = |k: &str| {
+                sum.iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(0)
+            };
             let ours = pmset::assertions_named(&out.stdout, "awake:").len();
             println!(
                 "Assertions:           PreventUserIdleSystemSleep={} PreventUserIdleDisplaySleep={} (awake-owned: {ours})",
@@ -68,8 +98,14 @@ pub fn run() -> i32 {
         None => "no".to_string(),
     };
     println!("B asserted by awake:  {b}");
-    let live = p.sleep_disabled_live().map(|v| if v { "1" } else { "0" }).unwrap_or("?");
-    let persisted = p.sleep_disabled_persisted().map(|t| t.as_str()).unwrap_or("?");
+    let live = p
+        .sleep_disabled_live()
+        .map(|v| if v { "1" } else { "0" })
+        .unwrap_or("?");
+    let persisted = p
+        .sleep_disabled_persisted()
+        .map(|t| t.as_str())
+        .unwrap_or("?");
     println!("SleepDisabled:        {live} (persisted {persisted})");
 
     // Daemon.
@@ -79,7 +115,12 @@ pub fn run() -> i32 {
     } else {
         match cclient::daemon_status() {
             Ok(kv) => {
-                let g = |k: &str| kv.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str()).unwrap_or("?");
+                let g = |k: &str| {
+                    kv.iter()
+                        .find(|(kk, _)| kk == k)
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("?")
+                };
                 println!(
                     "Daemon (C):           running · lease {} · remaining {} · recovering {} · last revoke {}",
                     g("lease"),
@@ -96,13 +137,18 @@ pub fn run() -> i32 {
     let wall = unix_secs(p.wall_now());
     let boot = p.boot_session_uuid().unwrap_or_default();
     match state::load_cooldown().filter(|c| c.active(wall, &boot)) {
-        Some(c) => println!("Cooldown:             lid sessions refused for {} more", format_duration(c.until_unix - wall)),
+        Some(c) => println!(
+            "Cooldown:             lid sessions refused for {} more",
+            format_duration(c.until_unix - wall)
+        ),
         None => println!("Cooldown:             none"),
     }
     let st = state::load_state();
     let b_reason = bowner::unavailable_reason().map(|(_, m)| m);
     if st.lid_reliability == LidReliability::Unreliable || b_reason.is_some() {
-        println!("Lid mode:             Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked).");
+        println!(
+            "Lid mode:             Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."
+        );
         if let Some(r) = b_reason {
             println!("                      reason: {r}");
         }

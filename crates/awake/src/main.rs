@@ -41,7 +41,11 @@ fn start(args: cli::RunArgs) -> i32 {
         }
     };
     // Validate locally first so usage errors don't need an agent.
-    if let Err(e) = awake_core::session::build_spec(&req, p.mono_now(), awake_core::platform::unix_secs(p.wall_now())) {
+    if let Err(e) = awake_core::session::build_spec(
+        &req,
+        p.mono_now(),
+        awake_core::platform::unix_secs(p.wall_now()),
+    ) {
         eprintln!("awake: {e}");
         return e.exit_code();
     }
@@ -126,10 +130,24 @@ fn main() {
         return;
     }
     if matches!(cmd, Command::Version) {
-        println!("awake {} (B {})", env!("CARGO_PKG_VERSION"), if bowner::compiled_in() { "enabled" } else { "not validated" });
+        println!(
+            "awake {} (B {})",
+            env!("CARGO_PKG_VERSION"),
+            if bowner::compiled_in() {
+                "enabled"
+            } else {
+                "not validated"
+            }
+        );
         return;
     }
-    if matches!(cmd, Command::Status | Command::Doctor | Command::Probe(_) | Command::Daemon(cli::DaemonCmd::Status)) {
+    if matches!(
+        cmd,
+        Command::Status
+            | Command::Doctor
+            | Command::Probe(_)
+            | Command::Daemon(cli::DaemonCmd::Status)
+    ) {
         // Print-only commands: die quietly on a closed pipe (`awake status | head`).
         // SAFETY: restoring the default disposition.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
@@ -137,7 +155,13 @@ fn main() {
     init_logging();
     // Orphan recovery at the start of every awake process (SPEC §7.1), except the
     // read-only ones: doctor must diagnose a stale marker, never fix it (F10).
-    let read_only = matches!(cmd, Command::Status | Command::Doctor | Command::Probe(_) | Command::Daemon(cli::DaemonCmd::Status));
+    let read_only = matches!(
+        cmd,
+        Command::Status
+            | Command::Doctor
+            | Command::Probe(_)
+            | Command::Daemon(cli::DaemonCmd::Status)
+    );
     if !read_only {
         bowner::recover_orphans(&MacPlatform::new());
     }

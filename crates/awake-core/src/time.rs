@@ -49,7 +49,11 @@ impl MonoNs {
 /// rejected. A bare number is rejected (ambiguous: `caffeinate` uses seconds, Amphetamine
 /// minutes).
 pub fn parse_duration(s: &str) -> Result<u64> {
-    let bad = || Error::usage(format!("invalid duration '{s}' (examples: 90s, 45m, 4h, 1h30m, 2d)"));
+    let bad = || {
+        Error::usage(format!(
+            "invalid duration '{s}' (examples: 90s, 45m, 4h, 1h30m, 2d)"
+        ))
+    };
     let s = s.trim();
     if s.is_empty() {
         return Err(bad());
@@ -60,7 +64,11 @@ pub fn parse_duration(s: &str) -> Result<u64> {
     for c in s.chars() {
         if let Some(d) = c.to_digit(10) {
             let n = num.unwrap_or(0);
-            num = Some(n.checked_mul(10).and_then(|n| n.checked_add(d as u64)).ok_or_else(bad)?);
+            num = Some(
+                n.checked_mul(10)
+                    .and_then(|n| n.checked_add(d as u64))
+                    .ok_or_else(bad)?,
+            );
             continue;
         }
         let (rank, mult) = match c.to_ascii_lowercase() {
@@ -75,7 +83,10 @@ pub fn parse_duration(s: &str) -> Result<u64> {
             return Err(bad());
         }
         last_rank = rank;
-        total = n.checked_mul(mult).and_then(|v| total.checked_add(v)).ok_or_else(bad)?;
+        total = n
+            .checked_mul(mult)
+            .and_then(|v| total.checked_add(v))
+            .ok_or_else(bad)?;
     }
     if num.is_some() {
         return Err(Error::usage(format!(
@@ -90,7 +101,11 @@ pub fn parse_duration(s: &str) -> Result<u64> {
 
 /// Parses `HH:MM` (24-hour clock, `H:MM` allowed).
 pub fn parse_hhmm(s: &str) -> Result<(u8, u8)> {
-    let bad = || Error::usage(format!("invalid time '{s}' (expected HH:MM, 24-hour clock)"));
+    let bad = || {
+        Error::usage(format!(
+            "invalid time '{s}' (expected HH:MM, 24-hour clock)"
+        ))
+    };
     let (h, m) = s.trim().split_once(':').ok_or_else(bad)?;
     if h.is_empty() || h.len() > 2 || m.len() != 2 {
         return Err(bad());
@@ -171,7 +186,17 @@ mod tests {
         for (s, want) in ok {
             assert_eq!(parse_duration(s).unwrap(), want, "{s}");
         }
-        for s in ["", "0m", "90", "m", "1m1h", "1h1h", "1x", "-5m", "99999999999999999999d"] {
+        for s in [
+            "",
+            "0m",
+            "90",
+            "m",
+            "1m1h",
+            "1h1h",
+            "1x",
+            "-5m",
+            "99999999999999999999d",
+        ] {
             assert!(parse_duration(s).is_err(), "{s}");
         }
     }
@@ -194,8 +219,14 @@ mod tests {
         assert_eq!(format_duration(14_400), "4h");
         assert_eq!(format_duration(183_600), "2d 3h");
         assert_eq!(format_rfc3339(0, 0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_rfc3339(1_796_512_321, 3600), "2026-12-06T00:12:01+01:00");
-        assert_eq!(format_rfc3339(1_796_512_321, -16_200), "2026-12-05T18:42:01-04:30");
+        assert_eq!(
+            format_rfc3339(1_796_512_321, 3600),
+            "2026-12-06T00:12:01+01:00"
+        );
+        assert_eq!(
+            format_rfc3339(1_796_512_321, -16_200),
+            "2026-12-05T18:42:01-04:30"
+        );
     }
 
     #[test]

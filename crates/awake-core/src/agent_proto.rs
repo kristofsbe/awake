@@ -10,7 +10,10 @@ pub struct Message {
 
 impl Message {
     pub fn new(verb: &str) -> Self {
-        Message { verb: verb.to_string(), kv: Vec::new() }
+        Message {
+            verb: verb.to_string(),
+            kv: Vec::new(),
+        }
     }
     pub fn with(mut self, k: &str, v: impl ToString) -> Self {
         self.kv.push((k.to_string(), v.to_string()));
@@ -27,7 +30,10 @@ impl Message {
         }
     }
     pub fn get(&self, k: &str) -> Option<&str> {
-        self.kv.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str())
+        self.kv
+            .iter()
+            .find(|(kk, _)| kk == k)
+            .map(|(_, v)| v.as_str())
     }
     pub fn to_line(&self) -> String {
         let mut s = self.verb.clone();
@@ -88,7 +94,16 @@ mod tests {
 
     #[test]
     fn percent_roundtrip() {
-        for s in ["plain", "with space", "a=b", "100%", "line\nbreak", "Visual Studio Code", "ünïcødé", ""] {
+        for s in [
+            "plain",
+            "with space",
+            "a=b",
+            "100%",
+            "line\nbreak",
+            "Visual Studio Code",
+            "ünïcødé",
+            "",
+        ] {
             assert_eq!(decode(&encode(s)).as_deref(), Some(s), "{s:?}");
             assert!(!encode(s).contains([' ', '=', '\n']));
         }
@@ -99,7 +114,10 @@ mod tests {
 
     #[test]
     fn message_roundtrip() {
-        let m = Message::new("START").with("end", "app").with("app", "Google Chrome").with("lid", "off");
+        let m = Message::new("START")
+            .with("end", "app")
+            .with("app", "Google Chrome")
+            .with("lid", "off");
         let line = m.to_line();
         assert_eq!(line, "START end=app app=Google%20Chrome lid=off\n");
         assert_eq!(Message::parse(&line), Some(m));

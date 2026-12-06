@@ -60,7 +60,10 @@ impl ErrCode {
             ErrCode::Unauthorized => K::Daemon,
             ErrCode::Busy => K::Busy,
             ErrCode::Recovering | ErrCode::ForeignSleepDisabled => K::Unavailable,
-            ErrCode::GuardBattery | ErrCode::GuardThermal | ErrCode::GuardTelemetry | ErrCode::NotAllowedOnBattery => K::Guard,
+            ErrCode::GuardBattery
+            | ErrCode::GuardThermal
+            | ErrCode::GuardTelemetry
+            | ErrCode::NotAllowedOnBattery => K::Guard,
             ErrCode::Cooldown => K::Cooldown,
             ErrCode::BadRequest => K::Usage,
             ErrCode::Expired | ErrCode::Internal => K::Internal,
@@ -71,13 +74,23 @@ impl ErrCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Hello(u32),
-    Grant { total_secs: u64, min_battery: Option<u8> },
-    Modify { lease: u64, total_secs: u64, min_battery: Option<u8> },
+    Grant {
+        total_secs: u64,
+        min_battery: Option<u8>,
+    },
+    Modify {
+        lease: u64,
+        total_secs: u64,
+        min_battery: Option<u8>,
+    },
     Renew(u64),
     /// `RELEASE <lease> [sleep]`: with `sleep`, the daemon runs `pmset sleepnow` after the
     /// verified clear if the lid is closed (the client cannot: a forced sleep while
     /// `SleepDisabled` is still set is refused, and the clear is asynchronous).
-    Release { lease: u64, sleep: bool },
+    Release {
+        lease: u64,
+        sleep: bool,
+    },
     Status,
 }
 
@@ -85,12 +98,29 @@ impl Request {
     pub fn to_line(&self) -> String {
         match self {
             Request::Hello(v) => format!("HELLO {v}\n"),
-            Request::Grant { total_secs, min_battery: Some(b) } => format!("GRANT {total_secs} {b}\n"),
-            Request::Grant { total_secs, min_battery: None } => format!("GRANT {total_secs}\n"),
-            Request::Modify { lease, total_secs, min_battery: Some(b) } => format!("MODIFY {lease} {total_secs} {b}\n"),
-            Request::Modify { lease, total_secs, min_battery: None } => format!("MODIFY {lease} {total_secs}\n"),
+            Request::Grant {
+                total_secs,
+                min_battery: Some(b),
+            } => format!("GRANT {total_secs} {b}\n"),
+            Request::Grant {
+                total_secs,
+                min_battery: None,
+            } => format!("GRANT {total_secs}\n"),
+            Request::Modify {
+                lease,
+                total_secs,
+                min_battery: Some(b),
+            } => format!("MODIFY {lease} {total_secs} {b}\n"),
+            Request::Modify {
+                lease,
+                total_secs,
+                min_battery: None,
+            } => format!("MODIFY {lease} {total_secs}\n"),
             Request::Renew(l) => format!("RENEW {l}\n"),
-            Request::Release { lease, sleep: false } => format!("RELEASE {lease}\n"),
+            Request::Release {
+                lease,
+                sleep: false,
+            } => format!("RELEASE {lease}\n"),
             Request::Release { lease, sleep: true } => format!("RELEASE {lease} sleep\n"),
             Request::Status => "STATUS\n".to_string(),
         }
@@ -110,13 +140,33 @@ pub fn parse_request(line: &str) -> Result<Request, ErrCode> {
     };
     Ok(match toks.as_slice() {
         ["HELLO", v] => Request::Hello(v.parse::<u32>().map_err(|_| ErrCode::BadRequest)?),
-        ["GRANT", t] => Request::Grant { total_secs: n(t)?, min_battery: None },
-        ["GRANT", t, b] => Request::Grant { total_secs: n(t)?, min_battery: Some(pct(b)?) },
-        ["MODIFY", l, t] => Request::Modify { lease: n(l)?, total_secs: n(t)?, min_battery: None },
-        ["MODIFY", l, t, b] => Request::Modify { lease: n(l)?, total_secs: n(t)?, min_battery: Some(pct(b)?) },
+        ["GRANT", t] => Request::Grant {
+            total_secs: n(t)?,
+            min_battery: None,
+        },
+        ["GRANT", t, b] => Request::Grant {
+            total_secs: n(t)?,
+            min_battery: Some(pct(b)?),
+        },
+        ["MODIFY", l, t] => Request::Modify {
+            lease: n(l)?,
+            total_secs: n(t)?,
+            min_battery: None,
+        },
+        ["MODIFY", l, t, b] => Request::Modify {
+            lease: n(l)?,
+            total_secs: n(t)?,
+            min_battery: Some(pct(b)?),
+        },
         ["RENEW", l] => Request::Renew(n(l)?),
-        ["RELEASE", l] => Request::Release { lease: n(l)?, sleep: false },
-        ["RELEASE", l, "sleep"] => Request::Release { lease: n(l)?, sleep: true },
+        ["RELEASE", l] => Request::Release {
+            lease: n(l)?,
+            sleep: false,
+        },
+        ["RELEASE", l, "sleep"] => Request::Release {
+            lease: n(l)?,
+            sleep: true,
+        },
         ["STATUS"] => Request::Status,
         _ => return Err(ErrCode::BadRequest),
     })
@@ -125,13 +175,23 @@ pub fn parse_request(line: &str) -> Result<Request, ErrCode> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerLine {
     Ok(String),
-    Err { code: ErrCode, text: String },
+    Err {
+        code: ErrCode,
+        text: String,
+    },
     /// Asynchronous: `EVENT <kind> <rest>`.
-    Event { kind: String, rest: String },
+    Event {
+        kind: String,
+        rest: String,
+    },
 }
 
 pub fn ok_line(rest: &str) -> String {
-    if rest.is_empty() { "OK\n".to_string() } else { format!("OK {rest}\n") }
+    if rest.is_empty() {
+        "OK\n".to_string()
+    } else {
+        format!("OK {rest}\n")
+    }
 }
 
 pub fn err_line(code: ErrCode, text: &str) -> String {
@@ -160,11 +220,17 @@ pub fn parse_server_line(line: &str) -> Option<ServerLine> {
     }
     if let Some(rest) = line.strip_prefix("ERR ") {
         let (code, text) = rest.split_once(' ').unwrap_or((rest, ""));
-        return Some(ServerLine::Err { code: ErrCode::parse(code), text: text.to_string() });
+        return Some(ServerLine::Err {
+            code: ErrCode::parse(code),
+            text: text.to_string(),
+        });
     }
     if let Some(rest) = line.strip_prefix("EVENT ") {
         let (kind, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-        return Some(ServerLine::Event { kind: kind.to_string(), rest: rest.to_string() });
+        return Some(ServerLine::Event {
+            kind: kind.to_string(),
+            rest: rest.to_string(),
+        });
     }
     None
 }
@@ -177,13 +243,33 @@ mod tests {
     fn requests_roundtrip() {
         let reqs = [
             Request::Hello(1),
-            Request::Grant { total_secs: 3600, min_battery: None },
-            Request::Grant { total_secs: 3600, min_battery: Some(30) },
-            Request::Modify { lease: 5, total_secs: 60, min_battery: Some(10) },
-            Request::Modify { lease: 5, total_secs: 60, min_battery: None },
+            Request::Grant {
+                total_secs: 3600,
+                min_battery: None,
+            },
+            Request::Grant {
+                total_secs: 3600,
+                min_battery: Some(30),
+            },
+            Request::Modify {
+                lease: 5,
+                total_secs: 60,
+                min_battery: Some(10),
+            },
+            Request::Modify {
+                lease: 5,
+                total_secs: 60,
+                min_battery: None,
+            },
             Request::Renew(5),
-            Request::Release { lease: 5, sleep: false },
-            Request::Release { lease: 5, sleep: true },
+            Request::Release {
+                lease: 5,
+                sleep: false,
+            },
+            Request::Release {
+                lease: 5,
+                sleep: true,
+            },
             Request::Status,
         ];
         for r in reqs {
@@ -195,22 +281,44 @@ mod tests {
     #[test]
     fn malformed() {
         let long = "GRANT ".to_string() + &"9".repeat(300);
-        for bad in ["", "HELLO", "GRANT", "GRANT x", "GRANT 60 101", "RENEW -1", "FROB 1", "status", "GRANT  60", "STATUS extra", long.as_str(), "GRANT 60 é"] {
+        for bad in [
+            "",
+            "HELLO",
+            "GRANT",
+            "GRANT x",
+            "GRANT 60 101",
+            "RENEW -1",
+            "FROB 1",
+            "status",
+            "GRANT  60",
+            "STATUS extra",
+            long.as_str(),
+            "GRANT 60 é",
+        ] {
             assert_eq!(parse_request(bad), Err(ErrCode::BadRequest), "{bad:?}");
         }
     }
 
     #[test]
     fn server_lines() {
-        assert_eq!(parse_server_line("OK 42\n"), Some(ServerLine::Ok("42".into())));
+        assert_eq!(
+            parse_server_line("OK 42\n"),
+            Some(ServerLine::Ok("42".into()))
+        );
         assert_eq!(parse_server_line("OK"), Some(ServerLine::Ok(String::new())));
         assert_eq!(
             parse_server_line("ERR busy another lease is active"),
-            Some(ServerLine::Err { code: ErrCode::Busy, text: "another lease is active".into() })
+            Some(ServerLine::Err {
+                code: ErrCode::Busy,
+                text: "another lease is active".into()
+            })
         );
         assert_eq!(
             parse_server_line(&event_line("revoked", "guard_battery")),
-            Some(ServerLine::Event { kind: "revoked".into(), rest: "guard_battery".into() })
+            Some(ServerLine::Event {
+                kind: "revoked".into(),
+                rest: "guard_battery".into()
+            })
         );
         assert_eq!(parse_server_line("garbage"), None);
         assert!(err_line(ErrCode::Internal, &"x".repeat(500)).len() <= MAX_LINE);

@@ -22,8 +22,12 @@ pub fn raw() -> Result<RawPower> {
     // SAFETY: Copy functions return +1 objects wrapped in CfOwned; Get functions return
     // objects borrowed from `blob`, which outlives their use.
     unsafe {
-        let blob = CfOwned::new(sys::IOPSCopyPowerSourcesInfo()).ok_or_else(|| Error::internal("IOPSCopyPowerSourcesInfo failed"))?;
-        let mut out = RawPower { providing: cf::to_string(sys::IOPSGetProvidingPowerSourceType(blob.as_ptr())), ..Default::default() };
+        let blob = CfOwned::new(sys::IOPSCopyPowerSourcesInfo())
+            .ok_or_else(|| Error::internal("IOPSCopyPowerSourcesInfo failed"))?;
+        let mut out = RawPower {
+            providing: cf::to_string(sys::IOPSGetProvidingPowerSourceType(blob.as_ptr())),
+            ..Default::default()
+        };
         // A failed list copy must not look like "no battery" (= a valid desktop on AC).
         let list = CfOwned::new(sys::IOPSCopyPowerSourcesList(blob.as_ptr()))
             .ok_or_else(|| Error::internal("IOPSCopyPowerSourcesList failed"))?;
@@ -67,7 +71,11 @@ fn interpret_with(r: &RawPower, now: MonoNs, seen_battery: bool) -> PowerInfo {
             Some("AC Power") if !seen_battery => PowerSource::Ac,
             _ => PowerSource::Unknown,
         };
-        return PowerInfo { source, battery_pct: None, sampled_at: now };
+        return PowerInfo {
+            source,
+            battery_pct: None,
+            sampled_at: now,
+        };
     }
     let source = match r.providing.as_deref().or(r.power_source_state.as_deref()) {
         Some("AC Power") => PowerSource::Ac,
@@ -78,7 +86,11 @@ fn interpret_with(r: &RawPower, now: MonoNs, seen_battery: bool) -> PowerInfo {
         (Some(c), Some(m)) if m > 0 && c >= 0 => Some(((c * 100) / m).min(100) as u8),
         _ => None,
     };
-    PowerInfo { source, battery_pct, sampled_at: now }
+    PowerInfo {
+        source,
+        battery_pct,
+        sampled_at: now,
+    }
 }
 
 pub fn sample(now: MonoNs) -> Result<PowerInfo> {

@@ -138,7 +138,10 @@ pub enum EndRequest {
     For(u64),
     /// `--until` (or a `-t` relayed through the agent): a wall-clock unix time resolved
     /// by the client, plus the human description (`until 23:30`, `for 4h`).
-    Until { wall_unix: u64, desc: String },
+    Until {
+        wall_unix: u64,
+        desc: String,
+    },
     Pid(i32),
     App(String),
     Command(Vec<OsString>),
@@ -238,12 +241,18 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
         if deadline_secs(d).is_none() {
             return Err(Error::usage("the combined deadline must be -t or --until"));
         }
-        if !matches!(req.end, EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_)) {
-            return Err(Error::usage("a deadline can only be combined with -w, --app or --"));
+        if !matches!(
+            req.end,
+            EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_)
+        ) {
+            return Err(Error::usage(
+                "a deadline can only be combined with -w, --app or --",
+            ));
         }
     }
     // Requested length (the deadline-style end, or the combined deadline) in seconds.
-    let requested: Option<u64> = deadline_secs(&req.end).or_else(|| req.deadline.as_ref().and_then(deadline_secs));
+    let requested: Option<u64> =
+        deadline_secs(&req.end).or_else(|| req.deadline.as_ref().and_then(deadline_secs));
 
     if req.lid == LidMode::NoSleep && requested.is_none() {
         return Err(Error::usage(
@@ -252,7 +261,10 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
     }
     if let Some(r) = requested {
         if !req.lid.is_lid() && r > MAX_LID_OFF_SECS {
-            return Err(Error::usage(format!("duration is at most {}", format_duration(MAX_LID_OFF_SECS))));
+            return Err(Error::usage(format!(
+                "duration is at most {}",
+                format_duration(MAX_LID_OFF_SECS)
+            )));
         }
         if let Some(cap) = guards.max_secs
             && req.lid.is_lid()
@@ -278,10 +290,18 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
         ),
         EndRequest::Until { wall_unix, desc } => {
             let s = requested.unwrap_or(1);
-            (EndCondition::Deadline(now.plus_secs(s)), desc.clone(), Some(*wall_unix))
+            (
+                EndCondition::Deadline(now.plus_secs(s)),
+                desc.clone(),
+                Some(*wall_unix),
+            )
         }
         EndRequest::Pid(p) => (EndCondition::Pid(*p), format!("while PID {p} runs"), None),
-        EndRequest::App(a) => (EndCondition::AppName(a.clone()), format!("while {a} runs"), None),
+        EndRequest::App(a) => (
+            EndCondition::AppName(a.clone()),
+            format!("while {a} runs"),
+            None,
+        ),
         EndRequest::Command(argv) => {
             let name = argv
                 .first()
@@ -292,7 +312,11 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
-            (EndCondition::Command(argv.clone()), format!("while {name} runs"), None)
+            (
+                EndCondition::Command(argv.clone()),
+                format!("while {name} runs"),
+                None,
+            )
         }
     };
     if let EndCondition::AppName(a) = &end
@@ -362,7 +386,11 @@ mod tests {
     use super::*;
 
     fn req(end: EndRequest, lid: LidMode) -> Request {
-        Request { end, lid, ..Request::default() }
+        Request {
+            end,
+            lid,
+            ..Request::default()
+        }
     }
 
     #[test]
@@ -376,7 +404,12 @@ mod tests {
 
     #[test]
     fn lid_indefinite_becomes_cap() {
-        let s = build_spec(&req(EndRequest::Indefinite, LidMode::Clamshell), MonoNs(0), 1000).unwrap();
+        let s = build_spec(
+            &req(EndRequest::Indefinite, LidMode::Clamshell),
+            MonoNs(0),
+            1000,
+        )
+        .unwrap();
         assert_eq!(s.end, EndCondition::Deadline(MonoNs::from_secs(12 * HOUR)));
         assert_eq!(s.guards.min_battery_pct, Some(20));
     }
@@ -392,7 +425,14 @@ mod tests {
 
     #[test]
     fn caps_and_limits() {
-        assert!(build_spec(&req(EndRequest::For(13 * HOUR), LidMode::Clamshell), MonoNs(0), 0).is_err());
+        assert!(
+            build_spec(
+                &req(EndRequest::For(13 * HOUR), LidMode::Clamshell),
+                MonoNs(0),
+                0
+            )
+            .is_err()
+        );
         let mut r = req(EndRequest::For(13 * HOUR), LidMode::Clamshell);
         r.max_secs = Some(20 * HOUR);
         assert!(build_spec(&r, MonoNs(0), 0).is_ok());
@@ -407,7 +447,13 @@ mod tests {
 
     #[test]
     fn until_uses_wall_difference() {
-        let r = req(EndRequest::Until { wall_unix: 1600, desc: "until 23:30".into() }, LidMode::Off);
+        let r = req(
+            EndRequest::Until {
+                wall_unix: 1600,
+                desc: "until 23:30".into(),
+            },
+            LidMode::Off,
+        );
         let s = build_spec(&r, MonoNs::from_secs(50), 1000).unwrap();
         assert_eq!(s.end, EndCondition::Deadline(MonoNs::from_secs(650)));
         assert_eq!(s.end_desc, "until 23:30");
@@ -451,7 +497,10 @@ mod tests {
         let mut r = req(EndRequest::App("Safari".into()), LidMode::Off);
         r.deadline = Some(EndRequest::Pid(3));
         assert!(build_spec(&r, now, 0).is_err());
-        r.deadline = Some(EndRequest::Until { wall_unix: 3600, desc: "until 01:00".into() });
+        r.deadline = Some(EndRequest::Until {
+            wall_unix: 3600,
+            desc: "until 01:00".into(),
+        });
         let s = build_spec(&r, now, 0).unwrap();
         assert_eq!(s.hard_deadline, Some(now.plus_secs(3600)));
         assert_eq!(s.end_desc, "while Safari runs, until 01:00");

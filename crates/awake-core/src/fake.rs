@@ -43,7 +43,11 @@ impl Default for FakePlatform {
             lid_closed: Some(false),
             desktop_mode: Some(false),
             sleep_disabled: false,
-            power: PowerInfo { source: PowerSource::Battery, battery_pct: Some(80), sampled_at: MonoNs(0) },
+            power: PowerInfo {
+                source: PowerSource::Battery,
+                battery_pct: Some(80),
+                sampled_at: MonoNs(0),
+            },
             thermal: Thermal::Nominal,
             alive: vec![],
             procs: vec![],
@@ -95,7 +99,12 @@ impl Platform for FakePlatform {
         }
         Ok(crate::platform::from_unix_secs(t))
     }
-    fn assertion_acquire(&self, kind: AssertKind, _reason: &str, timeout_s: u32) -> Result<AssertionId> {
+    fn assertion_acquire(
+        &self,
+        kind: AssertKind,
+        _reason: &str,
+        timeout_s: u32,
+    ) -> Result<AssertionId> {
         self.with(|s| {
             let id = s.next_id;
             s.next_id += 1;
@@ -137,7 +146,11 @@ impl Platform for FakePlatform {
         Ok(self.with(|s| s.sleep_disabled))
     }
     fn sleep_disabled_persisted(&self) -> Result<Tri> {
-        Ok(if self.with(|s| s.sleep_disabled) { Tri::Yes } else { Tri::No })
+        Ok(if self.with(|s| s.sleep_disabled) {
+            Tri::Yes
+        } else {
+            Tri::No
+        })
     }
     fn set_sleep_disabled(&self, on: bool) -> Result<()> {
         self.with(|s| s.sleep_disabled = on);
@@ -152,7 +165,10 @@ impl Platform for FakePlatform {
         Ok(())
     }
     fn power(&self) -> Result<PowerInfo> {
-        Ok(self.with(|s| PowerInfo { sampled_at: s.mono, ..s.power }))
+        Ok(self.with(|s| PowerInfo {
+            sampled_at: s.mono,
+            ..s.power
+        }))
     }
     fn thermal(&self) -> Thermal {
         self.with(|s| s.thermal)
@@ -161,7 +177,13 @@ impl Platform for FakePlatform {
         self.with(|s| s.alive.contains(&pid))
     }
     fn find_process(&self, name: &str) -> Vec<i32> {
-        self.with(|s| s.procs.iter().filter(|p| p.0 == name).map(|p| p.1).collect())
+        self.with(|s| {
+            s.procs
+                .iter()
+                .filter(|p| p.0 == name)
+                .map(|p| p.1)
+                .collect()
+        })
     }
     fn boot_session_uuid(&self) -> Result<String> {
         Ok(self.with(|s| s.boot.clone()))

@@ -9,7 +9,9 @@ fn main() {
     let validated = std::fs::read_to_string(results)
         .map(|s| s.lines().any(|l| l.trim() == "B_SUPPORTED=1"))
         .unwrap_or(false);
-    let forced = std::env::var("AWAKE_FORCE_B").map(|v| v == "1").unwrap_or(false);
+    let forced = std::env::var("AWAKE_FORCE_B")
+        .map(|v| v == "1")
+        .unwrap_or(false);
     if validated || forced {
         println!("cargo::rustc-cfg=b_supported");
     }

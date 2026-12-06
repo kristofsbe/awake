@@ -19,9 +19,14 @@ impl MacPlatform {
 }
 
 fn pmset_ok(args: &[&str]) -> Result<()> {
-    let out = exec::pmset(args, false).map_err(|e| Error::internal(format!("pmset {}: {e}", args.join(" "))))?;
+    let out = exec::pmset(args, false)
+        .map_err(|e| Error::internal(format!("pmset {}: {e}", args.join(" "))))?;
     if !out.success() {
-        return Err(Error::internal(format!("pmset {} exited with {:?}", args.join(" "), out.exit_code())));
+        return Err(Error::internal(format!(
+            "pmset {} exited with {:?}",
+            args.join(" "),
+            out.exit_code()
+        )));
     }
     Ok(())
 }
@@ -36,7 +41,9 @@ pub fn thermal_raw() -> Option<u64> {
         None => {
             let mut t: i32 = 0;
             // SAFETY: valid NUL-terminated name and out pointer.
-            let r = unsafe { sys::notify_register_check(sys::THERMAL_PRESSURE_NOTIFY_NAME.as_ptr(), &mut t) };
+            let r = unsafe {
+                sys::notify_register_check(sys::THERMAL_PRESSURE_NOTIFY_NAME.as_ptr(), &mut t)
+            };
             if r != sys::NOTIFY_STATUS_OK {
                 return None;
             }
@@ -68,7 +75,12 @@ impl Platform for MacPlatform {
         let t = localtime::resolve_local_hm(h, m, unix_secs(after) as i64)?;
         Ok(from_unix_secs(t.max(0) as u64))
     }
-    fn assertion_acquire(&self, kind: AssertKind, reason: &str, timeout_s: u32) -> Result<AssertionId> {
+    fn assertion_acquire(
+        &self,
+        kind: AssertKind,
+        reason: &str,
+        timeout_s: u32,
+    ) -> Result<AssertionId> {
         iokit::assertion_create(kind, reason, timeout_s)
     }
     fn assertion_renew(&self, id: AssertionId, timeout_s: u32) -> Result<()> {
@@ -80,7 +92,10 @@ impl Platform for MacPlatform {
     fn clamshell_bit_set(&self, disable_sleep: bool) -> Result<()> {
         let kr = iokit::clamshell_call(disable_sleep)?;
         if kr != sys::KERN_SUCCESS {
-            return Err(Error::unavailable(format!("clamshell selector 12 returned 0x{:08x}", kr as u32)));
+            return Err(Error::unavailable(format!(
+                "clamshell selector 12 returned 0x{:08x}",
+                kr as u32
+            )));
         }
         Ok(())
     }
@@ -96,7 +111,8 @@ impl Platform for MacPlatform {
         Ok(iokit::root_bool_checked("SleepDisabled")?.unwrap_or(false))
     }
     fn sleep_disabled_persisted(&self) -> Result<Tri> {
-        let out = exec::pmset(&["-g"], true).map_err(|e| Error::internal(format!("pmset -g: {e}")))?;
+        let out =
+            exec::pmset(&["-g"], true).map_err(|e| Error::internal(format!("pmset -g: {e}")))?;
         if !out.success() {
             return Ok(Tri::Unknown);
         }
@@ -115,7 +131,9 @@ impl Platform for MacPlatform {
         power::sample(clock::mono_now())
     }
     fn thermal(&self) -> Thermal {
-        thermal_raw().map(Thermal::from_raw).unwrap_or(Thermal::Unknown)
+        thermal_raw()
+            .map(Thermal::from_raw)
+            .unwrap_or(Thermal::Unknown)
     }
     fn process_alive(&self, pid: i32) -> bool {
         procs::process_alive(pid)

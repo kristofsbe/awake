@@ -34,7 +34,8 @@ impl DaemonConf {
 
     /// The effective battery floor for a grant: `max(hard, given or default)`.
     pub fn floor_for(&self, given: Option<u8>) -> u8 {
-        self.hard_min_battery_pct.max(given.unwrap_or(self.default_min_battery_pct))
+        self.hard_min_battery_pct
+            .max(given.unwrap_or(self.default_min_battery_pct))
     }
 
     pub fn parse(text: &str) -> Result<DaemonConf> {
@@ -46,10 +47,14 @@ impl DaemonConf {
                 continue;
             }
             let err = |m: &str| Error::usage(format!("awaked.conf line {}: {m}", i + 1));
-            let (k, v) = line.split_once('=').ok_or_else(|| err("expected key = value"))?;
+            let (k, v) = line
+                .split_once('=')
+                .ok_or_else(|| err("expected key = value"))?;
             let (k, v) = (k.trim(), v.trim());
             let num = |lo: u64, hi: u64| -> Result<u64> {
-                let n: u64 = v.parse().map_err(|_| err(&format!("{k} must be a number")))?;
+                let n: u64 = v
+                    .parse()
+                    .map_err(|_| err(&format!("{k} must be a number")))?;
                 if n < lo || n > hi {
                     return Err(err(&format!("{k} must be in {lo}..={hi}")));
                 }

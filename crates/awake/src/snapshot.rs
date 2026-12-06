@@ -65,12 +65,23 @@ impl Snapshot {
         m.push("end_desc", &self.end_desc);
         m.push("display", &self.display);
         m.push("lid", &self.lid);
-        m.push("remaining", self.remaining_secs.map(|v| v.to_string()).unwrap_or_default());
-        m.push("end_wall", self.end_wall.map(|v| v.to_string()).unwrap_or_default());
+        m.push(
+            "remaining",
+            self.remaining_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        );
+        m.push(
+            "end_wall",
+            self.end_wall.map(|v| v.to_string()).unwrap_or_default(),
+        );
         m.push("mechanism", &self.mechanism);
         m.push("warning", self.warning.clone().unwrap_or_default());
         m.push("last_end", self.last_end.clone().unwrap_or_default());
-        m.push("battery", self.battery_pct.map(|v| v.to_string()).unwrap_or_default());
+        m.push(
+            "battery",
+            self.battery_pct.map(|v| v.to_string()).unwrap_or_default(),
+        );
         m.push("power", &self.power_source);
         m.push("thermal", &self.thermal);
         m.push("lid_closed", ob(self.lid_closed));
@@ -79,11 +90,28 @@ impl Snapshot {
         m.push("sd_live", ob(self.sleep_disabled_live));
         m.push("sd_persisted", &self.sleep_disabled_persisted);
         m.push("unexpected_sleeps", self.unexpected_sleeps);
-        m.push("lid_unreliable", if self.lid_unreliable { "1" } else { "0" });
-        m.push("cooldown", self.cooldown_secs.map(|v| v.to_string()).unwrap_or_default());
-        m.push("b_unavailable", self.b_unavailable.clone().unwrap_or_default());
-        m.push("daemon_installed", if self.daemon_installed { "1" } else { "0" });
-        m.push("c_lease", self.c_lease.map(|v| v.to_string()).unwrap_or_default());
+        m.push(
+            "lid_unreliable",
+            if self.lid_unreliable { "1" } else { "0" },
+        );
+        m.push(
+            "cooldown",
+            self.cooldown_secs
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        );
+        m.push(
+            "b_unavailable",
+            self.b_unavailable.clone().unwrap_or_default(),
+        );
+        m.push(
+            "daemon_installed",
+            if self.daemon_installed { "1" } else { "0" },
+        );
+        m.push(
+            "c_lease",
+            self.c_lease.map(|v| v.to_string()).unwrap_or_default(),
+        );
         m
     }
 
@@ -108,7 +136,10 @@ impl Snapshot {
             b_asserted: m.get("b_asserted") == Some("1"),
             sleep_disabled_live: pb(m.get("sd_live")),
             sleep_disabled_persisted: s("sd_persisted"),
-            unexpected_sleeps: m.get("unexpected_sleeps").and_then(|v| v.parse().ok()).unwrap_or(0),
+            unexpected_sleeps: m
+                .get("unexpected_sleeps")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             lid_unreliable: m.get("lid_unreliable") == Some("1"),
             cooldown_secs: m.get("cooldown").and_then(|v| v.parse().ok()),
             b_unavailable: opt("b_unavailable"),
@@ -128,7 +159,9 @@ impl Snapshot {
                 None => "Idle".to_string(),
             };
         }
-        let disp = awake_core::session::DisplayPolicy::parse(&self.display).map(|d| d.describe()).unwrap_or("display may sleep");
+        let disp = awake_core::session::DisplayPolicy::parse(&self.display)
+            .map(|d| d.describe())
+            .unwrap_or("display may sleep");
         let mut s = match self.remaining_secs {
             Some(r) => format!("{} left · {disp}", awake_core::time::format_duration(r)),
             None => format!("{} · {disp}", self.end_desc),
@@ -166,6 +199,9 @@ mod tests {
         let line = s.to_message().to_line();
         let back = Snapshot::from_message(&Message::parse(&line).unwrap());
         assert_eq!(back, s);
-        assert_eq!(back.status_line(), "3h 12m left · display may sleep · lid: B");
+        assert_eq!(
+            back.status_line(),
+            "3h 12m left · display may sleep · lid: B"
+        );
     }
 }

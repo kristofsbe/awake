@@ -10,17 +10,19 @@ use crate::bowner::{self, BOwner};
 use crate::cclient::{self, CLease};
 use crate::snapshot::Snapshot;
 use crate::state;
-use std::io::Write as _;
 use awake_core::cooldown::{Cooldown, lid_block_reason};
 use awake_core::guards::{self, COOLDOWN_SECS};
 use awake_core::platform::{Platform, unix_secs};
-use awake_core::session::{DisplayPolicy, EndCondition, EndRequest, LidMode, Request, SessionSpec, build_spec};
+use awake_core::session::{
+    DisplayPolicy, EndCondition, EndRequest, LidMode, Request, SessionSpec, build_spec,
+};
 use awake_core::sleepdet::SleepDetector;
 use awake_core::time::{NS_PER_SEC, format_duration};
 use awake_core::types::{AssertKind, AssertionId, LidReliability, PowerInfo, Thermal, Tri};
 use awake_core::{Error, MonoNs, Result};
 use awake_platform::{localtime, log, paths};
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -140,7 +142,9 @@ pub struct EngineHandle {
 impl EngineHandle {
     pub fn start(&self, req: Request) -> Result<StartInfo> {
         let (rtx, rrx) = channel();
-        self.tx.send(Cmd::Start(req, rtx)).map_err(|_| Error::internal("engine stopped"))?;
+        self.tx
+            .send(Cmd::Start(req, rtx))
+            .map_err(|_| Error::internal("engine stopped"))?;
         rrx.recv().map_err(|_| Error::internal("engine stopped"))?
     }
     pub fn stop(&self) {
@@ -151,7 +155,9 @@ impl EngineHandle {
     }
     pub fn display_off(&self) -> Result<()> {
         let (rtx, rrx) = channel();
-        self.tx.send(Cmd::DisplayOff(rtx)).map_err(|_| Error::internal("engine stopped"))?;
+        self.tx
+            .send(Cmd::DisplayOff(rtx))
+            .map_err(|_| Error::internal("engine stopped"))?;
         rrx.recv().map_err(|_| Error::internal("engine stopped"))?
     }
     pub fn shutdown(&self) {
@@ -170,7 +176,10 @@ impl EngineHandle {
 
 /// Spawns the engine thread. In foreground mode, the final [`EndInfo`] arrives on the
 /// returned receiver.
-pub fn spawn(p: Arc<dyn Platform>, mode: Mode) -> (EngineHandle, Receiver<EndInfo>, std::thread::JoinHandle<()>) {
+pub fn spawn(
+    p: Arc<dyn Platform>,
+    mode: Mode,
+) -> (EngineHandle, Receiver<EndInfo>, std::thread::JoinHandle<()>) {
     let (tx, rx) = channel();
     let (dtx, drx) = channel();
     let snap = Arc::new(Mutex::new(Snapshot::default()));
@@ -192,7 +201,10 @@ pub fn spawn(p: Arc<dyn Platform>, mode: Mode) -> (EngineHandle, Receiver<EndInf
         b_unavailable: (None, None),
         sensors: Sensors::default(),
     };
-    let h = std::thread::Builder::new().name("engine".into()).spawn(move || engine.run()).expect("spawn engine thread");
+    let h = std::thread::Builder::new()
+        .name("engine".into())
+        .spawn(move || engine.run())
+        .expect("spawn engine thread");
     (EngineHandle { tx, snap }, drx, h)
 }
 
@@ -259,7 +271,9 @@ impl Engine {
                 let tick = match &self.active {
                     Some(a) if a.spec.lid.is_lid() => Duration::from_secs(1),
                     // `--app` is polled every 2 s (SPEC §6.1).
-                    Some(a) if matches!(a.spec.end, EndCondition::AppName(_)) => Duration::from_secs(2),
+                    Some(a) if matches!(a.spec.end, EndCondition::AppName(_)) => {
+                        Duration::from_secs(2)
+                    }
                     _ => Duration::from_secs(5),
                 };
                 next_tick = Instant::now() + tick;
@@ -343,7 +357,10 @@ impl Engine {
                     log::info("command_exited", &format!("code={code}"));
                     self.end_session("command_exited");
                     self.publish();
-                    let reason = self.tripped_while_child.take().unwrap_or_else(|| "command_exited".into());
+                    let reason = self
+                        .tripped_while_child
+                        .take()
+                        .unwrap_or_else(|| "command_exited".into());
                     return self.foreground_done(&reason, code);
                 }
                 Flow::Continue
@@ -369,7 +386,10 @@ impl Engine {
                 return Flow::Continue;
             }
             if let Some(d) = self.done.take() {
-                let _ = d.send(EndInfo { reason: reason.to_string(), exit_code: code });
+                let _ = d.send(EndInfo {
+                    reason: reason.to_string(),
+                    exit_code: code,
+                });
             }
             return Flow::Exit;
         }
@@ -383,7 +403,9 @@ impl Engine {
         self.end_session(reason);
         self.publish();
         if self.child.is_some() {
-            self.print(&format!("awake: session ended ({reason}); the command keeps running"));
+            self.print(&format!(
+                "awake: session ended ({reason}); the command keeps running"
+            ));
             self.tripped_while_child = Some(reason.to_string());
             return Flow::Continue;
         }
@@ -412,7 +434,9 @@ impl Engine {
         let prev_has_b = self.active.as_ref().is_some_and(|a| a.b.is_some());
         if spec.lid.is_lid() {
             let boot = p.boot_session_uuid().unwrap_or_default();
-            if let Some(r) = lid_block_reason(state::load_cooldown().as_ref(), wall, &boot, p.thermal()) {
+            if let Some(r) =
+                lid_block_reason(state::load_cooldown().as_ref(), wall, &boot, p.thermal())
+            {
                 return Err(Error::cooldown(r));
             }
             if spec.lid == LidMode::Clamshell && !prev_has_b {
@@ -429,7 +453,11 @@ impl Engine {
         let power = p.power().ok();
         let thermal = p.thermal();
         if let Err(t) = guards::arm_check(&spec.guards, power.as_ref(), thermal, now) {
-            return Err(Error::guard(format!("refusing to start: {} ({})", t.describe(), t.reason())));
+            return Err(Error::guard(format!(
+                "refusing to start: {} ({})",
+                t.describe(),
+                t.reason()
+            )));
         }
 
         let mut prev = self.active.take();
@@ -450,17 +478,25 @@ impl Engine {
 
         // Watchers and the command child.
         let generation = self.generation;
-        self.watch_gen.store(generation, std::sync::atomic::Ordering::SeqCst);
+        self.watch_gen
+            .store(generation, std::sync::atomic::Ordering::SeqCst);
         match spec.end.clone() {
             EndCondition::Pid(pid) => {
                 let tx = self.tx.clone();
                 let watch_gen = self.watch_gen.clone();
-                let spawned = std::thread::Builder::new().name("pid-watch".into()).spawn(move || {
-                    let still_wanted = || watch_gen.load(std::sync::atomic::Ordering::SeqCst) == generation;
-                    if awake_platform::kq::wait_pid_exit_while(pid, still_wanted).unwrap_or(true) {
-                        let _ = tx.send(Cmd::TargetExited(generation));
-                    }
-                });
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("pid-watch".into())
+                        .spawn(move || {
+                            let still_wanted = || {
+                                watch_gen.load(std::sync::atomic::Ordering::SeqCst) == generation
+                            };
+                            if awake_platform::kq::wait_pid_exit_while(pid, still_wanted)
+                                .unwrap_or(true)
+                            {
+                                let _ = tx.send(Cmd::TargetExited(generation));
+                            }
+                        });
                 if let Err(e) = spawned {
                     self.end_session("watcher_failed");
                     return Err(Error::internal(format!("cannot watch PID {pid}: {e}")));
@@ -478,14 +514,27 @@ impl Engine {
         if spec.display == DisplayPolicy::OffNow
             && let Err(e) = p.display_sleep_now()
         {
-            self.print(&format!("awake: warning: could not turn the display off: {e}"));
+            self.print(&format!(
+                "awake: warning: could not turn the display off: {e}"
+            ));
             log::warn("display_off_failed", &log::field(&e.msg));
         }
 
-        let line = crate::cli::start_line(&spec.end_desc, spec.display, spec.lid, spec.end_wall_unix, |w| localtime::hm_string(w as i64));
+        let line = crate::cli::start_line(
+            &spec.end_desc,
+            spec.display,
+            spec.lid,
+            spec.end_wall_unix,
+            |w| localtime::hm_string(w as i64),
+        );
         log::info(
             "session_start",
-            &format!("end={} display={} lid={}", log::field(&spec.end_desc), spec.display.as_str(), spec.lid.as_str()),
+            &format!(
+                "end={} display={} lid={}",
+                log::field(&spec.end_desc),
+                spec.display.as_str(),
+                spec.lid.as_str()
+            ),
         );
         if let Some(w) = guards::warning(&spec.guards, power.as_ref(), thermal) {
             self.print(&format!("awake: warning: {w}"));
@@ -495,8 +544,8 @@ impl Engine {
     }
 
     fn spawn_child(&mut self, argv: &[OsString], generation: u64) -> Result<()> {
-        use std::os::unix::process::ExitStatusExt;
         use std::os::unix::process::CommandExt;
+        use std::os::unix::process::ExitStatusExt;
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
         // The engine blocks SIGINT/SIGTERM/SIGHUP in every thread; the child must start
@@ -544,9 +593,17 @@ impl Engine {
     ) -> Result<Active> {
         let p = self.p.clone();
         let name = format!("awake: {}", spec.end_desc);
-        let a = p.assertion_acquire(AssertKind::PreventUserIdleSystemSleep, &name, ASSERTION_TIMEOUT_S)?;
+        let a = p.assertion_acquire(
+            AssertKind::PreventUserIdleSystemSleep,
+            &name,
+            ASSERTION_TIMEOUT_S,
+        )?;
         let a_display = if spec.display == DisplayPolicy::KeepOn {
-            match p.assertion_acquire(AssertKind::PreventUserIdleDisplaySleep, &name, ASSERTION_TIMEOUT_S) {
+            match p.assertion_acquire(
+                AssertKind::PreventUserIdleDisplaySleep,
+                &name,
+                ASSERTION_TIMEOUT_S,
+            ) {
                 Ok(id) => Some(id),
                 Err(e) => {
                     let _ = p.assertion_release(a);
@@ -580,7 +637,9 @@ impl Engine {
 
         let mut c = None;
         if spec.lid == LidMode::NoSleep {
-            let total = now.secs_until(spec.effective_deadline().unwrap_or(now.plus_secs(60))).max(60);
+            let total = now
+                .secs_until(spec.effective_deadline().unwrap_or(now.plus_secs(60)))
+                .max(60);
             if let Some(mut old) = prev.as_mut().and_then(|o| o.c.take()) {
                 // C → C: MODIFY, so SleepDisabled is never cleared in between.
                 match old.modify(total, user_min_battery) {
@@ -646,7 +705,8 @@ impl Engine {
         }
         let _ = p.assertion_release(a.a);
 
-        if final_release && had_b && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true) {
+        if final_release && had_b && p.lid_closed() == Some(true) && p.desktop_mode() != Some(true)
+        {
             // The kernel should sleep by itself now; if it has not within 10 s, ask.
             let det = SleepDetector::new(p.mono_now(), p.uptime_now());
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -678,12 +738,18 @@ impl Engine {
         if reason == "guard_thermal" || reason == "revoked:guard_thermal" {
             let boot = self.p.boot_session_uuid().unwrap_or_default();
             let until = unix_secs(self.p.wall_now()) + COOLDOWN_SECS;
-            state::save_cooldown(&Cooldown { until_unix: until, boot });
+            state::save_cooldown(&Cooldown {
+                until_unix: until,
+                boot,
+            });
             log::warn("cooldown_set", &format!("until={until}"));
         }
         log::info(
             "session_end",
-            &format!("reason={reason} lid={} secs={duration} unexpected_sleeps={sleeps}", lid.as_str()),
+            &format!(
+                "reason={reason} lid={} secs={duration} unexpected_sleeps={sleeps}",
+                lid.as_str()
+            ),
         );
         self.last_end = Some(reason.to_string());
     }
@@ -738,9 +804,16 @@ impl Engine {
         // Sleep detector.
         if let Some(slept) = a.sleep.check(p.mono_now(), p.uptime_now()) {
             let secs = slept / NS_PER_SEC;
-            log::warn("unexpected_sleep", &format!("secs={secs} lid={}", a.spec.lid.as_str()));
+            log::warn(
+                "unexpected_sleep",
+                &format!("secs={secs} lid={}", a.spec.lid.as_str()),
+            );
             if a.b.is_some() {
-                let msg = format!("B failed: system slept at {} for {}", localtime::rfc3339_now(), format_duration(secs));
+                let msg = format!(
+                    "B failed: system slept at {} for {}",
+                    localtime::rfc3339_now(),
+                    format_duration(secs)
+                );
                 log::error("b_failed", &log::field(&msg));
                 state::mark_unreliable(&msg);
             }
@@ -757,7 +830,12 @@ impl Engine {
                 _ => a.last_power_invalid = true,
             }
             if end.is_none()
-                && let Some(t) = guards::tick_power(&a.spec.guards, a.last_power_valid.as_ref(), a.last_power_invalid, now)
+                && let Some(t) = guards::tick_power(
+                    &a.spec.guards,
+                    a.last_power_valid.as_ref(),
+                    a.last_power_invalid,
+                    now,
+                )
             {
                 end = Some(t.reason().into());
             }
@@ -789,13 +867,21 @@ impl Engine {
             let name = format!("awake: {}", a.spec.end_desc);
             if p.assertion_renew(a.a, ASSERTION_TIMEOUT_S).is_err() {
                 log::warn("assertion_renew_failed", "kind=system");
-                if let Ok(id) = p.assertion_acquire(AssertKind::PreventUserIdleSystemSleep, &name, ASSERTION_TIMEOUT_S) {
+                if let Ok(id) = p.assertion_acquire(
+                    AssertKind::PreventUserIdleSystemSleep,
+                    &name,
+                    ASSERTION_TIMEOUT_S,
+                ) {
                     a.a = id;
                 }
             }
             if let Some(d) = a.a_display
                 && p.assertion_renew(d, ASSERTION_TIMEOUT_S).is_err()
-                && let Ok(id) = p.assertion_acquire(AssertKind::PreventUserIdleDisplaySleep, &name, ASSERTION_TIMEOUT_S)
+                && let Ok(id) = p.assertion_acquire(
+                    AssertKind::PreventUserIdleDisplaySleep,
+                    &name,
+                    ASSERTION_TIMEOUT_S,
+                )
             {
                 a.a_display = Some(id);
             }
@@ -829,21 +915,39 @@ impl Engine {
         if is_agent {
             let every = if self.active.is_some() { 60 } else { 600 } * NS_PER_SEC;
             if self.persisted.1.is_none_or(|t| now.since(t) >= every) {
-                self.persisted = (p.sleep_disabled_persisted().unwrap_or(Tri::Unknown), Some(now));
+                self.persisted = (
+                    p.sleep_disabled_persisted().unwrap_or(Tri::Unknown),
+                    Some(now),
+                );
             }
-            if self.b_unavailable.1.is_none_or(|t| now.since(t) >= 60 * NS_PER_SEC) {
+            if self
+                .b_unavailable
+                .1
+                .is_none_or(|t| now.since(t) >= 60 * NS_PER_SEC)
+            {
                 self.b_unavailable = (bowner::unavailable_reason().map(|(_, m)| m), Some(now));
             }
         }
         let wall = unix_secs(p.wall_now());
         let boot = p.boot_session_uuid().unwrap_or_default();
-        let cooldown_secs = state::load_cooldown().filter(|c| c.active(wall, &boot)).map(|c| c.until_unix - wall);
+        let cooldown_secs = state::load_cooldown()
+            .filter(|c| c.active(wall, &boot))
+            .map(|c| c.until_unix - wall);
         let lid_unreliable = state::load_state().lid_reliability == LidReliability::Unreliable;
 
         let mut s = Snapshot {
-            power_source: self.sensors.power.map(|pi| pi.source.as_str().to_string()).unwrap_or_else(|| "unknown".into()),
+            power_source: self
+                .sensors
+                .power
+                .map(|pi| pi.source.as_str().to_string())
+                .unwrap_or_else(|| "unknown".into()),
             battery_pct: self.sensors.power.and_then(|pi| pi.battery_pct),
-            thermal: self.sensors.thermal.unwrap_or(Thermal::Unknown).as_str().to_string(),
+            thermal: self
+                .sensors
+                .thermal
+                .unwrap_or(Thermal::Unknown)
+                .as_str()
+                .to_string(),
             lid_closed: self.sensors.lid_closed,
             desktop_mode: self.sensors.desktop_mode,
             sleep_disabled_live: self.sensors.sleep_disabled_live,
@@ -892,17 +996,27 @@ impl Engine {
 ///
 /// Evaluated when the toggle is clicked (not when the snapshot was published), with the
 /// session's absolute monotonic deadline from the snapshot.
-pub fn current_request(orig: &Request, deadline: Option<awake_core::MonoNs>, now: awake_core::MonoNs, wall_now: u64) -> Request {
+pub fn current_request(
+    orig: &Request,
+    deadline: Option<awake_core::MonoNs>,
+    now: awake_core::MonoNs,
+    wall_now: u64,
+) -> Request {
     let mut r = orig.clone();
     if let Some(d) = deadline {
         // Rounded down: re-applying must not add even a fraction of a second.
         let left = (d.0.saturating_sub(now.0) / NS_PER_SEC).max(1);
         match r.end {
-            EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_) => r.deadline = Some(EndRequest::For(left)),
+            EndRequest::Pid(_) | EndRequest::App(_) | EndRequest::Command(_) => {
+                r.deadline = Some(EndRequest::For(left))
+            }
             // Keep an `Until`'s wording (the menu's "until stopped"), re-anchored on the
             // time left rather than the original wall time.
             EndRequest::Until { ref desc, .. } => {
-                r.end = EndRequest::Until { wall_unix: wall_now + left, desc: desc.clone() };
+                r.end = EndRequest::Until {
+                    wall_unix: wall_now + left,
+                    desc: desc.clone(),
+                };
                 r.deadline = None;
             }
             _ => {

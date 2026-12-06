@@ -40,17 +40,27 @@ pub struct Child {
 }
 
 fn cvt(r: libc::c_int) -> io::Result<()> {
-    if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r)) }
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(r))
+    }
 }
 
 /// Spawns `path args…`. `path` must be absolute.
 pub fn spawn(path: &CStr, args: &[&str], capture: bool) -> io::Result<Child> {
     if path.to_bytes().first() != Some(&b'/') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "spawn requires an absolute path"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "spawn requires an absolute path",
+        ));
     }
     let cargs: Vec<CString> = args
         .iter()
-        .map(|a| CString::new(*a).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in argument")))
+        .map(|a| {
+            CString::new(*a)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in argument"))
+        })
         .collect::<io::Result<_>>()?;
     let mut argv: Vec<*mut libc::c_char> = Vec::with_capacity(cargs.len() + 2);
     argv.push(path.as_ptr() as *mut _);
@@ -91,15 +101,28 @@ pub fn spawn(path: &CStr, args: &[&str], capture: bool) -> io::Result<Child> {
             return Err(e);
         }
         let devnull = c"/dev/null";
-        let mut r = libc::posix_spawn_file_actions_addopen(&mut fa, 0, devnull.as_ptr(), libc::O_RDONLY, 0);
+        let mut r =
+            libc::posix_spawn_file_actions_addopen(&mut fa, 0, devnull.as_ptr(), libc::O_RDONLY, 0);
         if r == 0 {
             r = match &write_end {
                 Some(w) => libc::posix_spawn_file_actions_adddup2(&mut fa, w.as_raw_fd(), 1),
-                None => libc::posix_spawn_file_actions_addopen(&mut fa, 1, devnull.as_ptr(), libc::O_WRONLY, 0),
+                None => libc::posix_spawn_file_actions_addopen(
+                    &mut fa,
+                    1,
+                    devnull.as_ptr(),
+                    libc::O_WRONLY,
+                    0,
+                ),
             };
         }
         if r == 0 {
-            r = libc::posix_spawn_file_actions_addopen(&mut fa, 2, devnull.as_ptr(), libc::O_WRONLY, 0);
+            r = libc::posix_spawn_file_actions_addopen(
+                &mut fa,
+                2,
+                devnull.as_ptr(),
+                libc::O_WRONLY,
+                0,
+            );
         }
         let mut empty: libc::sigset_t = std::mem::zeroed();
         let mut all: libc::sigset_t = std::mem::zeroed();
@@ -112,18 +135,32 @@ pub fn spawn(path: &CStr, args: &[&str], capture: bool) -> io::Result<Child> {
             r = libc::posix_spawnattr_setsigdefault(&mut attr, &all);
         }
         if r == 0 {
-            let flags = libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+            let flags = libc::POSIX_SPAWN_SETSIGMASK
+                | libc::POSIX_SPAWN_SETSIGDEF
+                | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
             r = libc::posix_spawnattr_setflags(&mut attr, flags as libc::c_short);
         }
         let mut pid: libc::pid_t = 0;
         if r == 0 {
-            r = libc::posix_spawn(&mut pid, path.as_ptr(), &fa, &attr, argv.as_ptr(), envp.as_ptr());
+            r = libc::posix_spawn(
+                &mut pid,
+                path.as_ptr(),
+                &fa,
+                &attr,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
         }
         libc::posix_spawn_file_actions_destroy(&mut fa);
         libc::posix_spawnattr_destroy(&mut attr);
         cvt(r)?;
         drop(write_end);
-        Ok(Child { pid, out: read_end, buf: Vec::new(), status: None })
+        Ok(Child {
+            pid,
+            out: read_end,
+            buf: Vec::new(),
+            status: None,
+        })
     }
 }
 
@@ -137,7 +174,8 @@ impl Child {
         let mut chunk = [0u8; 4096];
         loop {
             // SAFETY: reading into a local buffer from a non-blocking fd we own.
-            let n = unsafe { libc::read(fd.as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
+            let n =
+                unsafe { libc::read(fd.as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
             if n > 0 {
                 if self.buf.len() < 1 << 20 {
                     self.buf.extend_from_slice(&chunk[..n as usize]);
@@ -188,7 +226,10 @@ impl Child {
     }
 
     pub fn output(&self) -> Option<Output> {
-        self.status.map(|status| Output { status, stdout: String::from_utf8_lossy(&self.buf).into_owned() })
+        self.status.map(|status| Output {
+            status,
+            stdout: String::from_utf8_lossy(&self.buf).into_owned(),
+        })
     }
 }
 
@@ -201,7 +242,12 @@ impl Drop for Child {
 }
 
 /// Runs a child to completion with a timeout (then SIGKILL). Blocking; polls every 10 ms.
-pub fn run_bounded(path: &CStr, args: &[&str], capture: bool, timeout: Duration) -> io::Result<Output> {
+pub fn run_bounded(
+    path: &CStr,
+    args: &[&str],
+    capture: bool,
+    timeout: Duration,
+) -> io::Result<Output> {
     let mut child = spawn(path, args, capture)?;
     let start = Instant::now();
     loop {

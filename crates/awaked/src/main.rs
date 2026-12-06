@@ -64,7 +64,13 @@ fn main() {
                 Err(e) => {
                     // An unusable lock file must never block recovery: run unlocked (only
                     // a proven second instance refuses).
-                    log::error("instance_lock_unusable", &format!("err={} action=continue_unlocked", log::field(&e.to_string())));
+                    log::error(
+                        "instance_lock_unusable",
+                        &format!(
+                            "err={} action=continue_unlocked",
+                            log::field(&e.to_string())
+                        ),
+                    );
                     None
                 }
             };

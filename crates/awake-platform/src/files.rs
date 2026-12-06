@@ -21,10 +21,16 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     }
     let md = fs::symlink_metadata(dir)?;
     if md.file_type().is_symlink() || !md.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not a directory", dir.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a directory", dir.display()),
+        ));
     }
     if md.uid() != uid() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not owned by uid {}", dir.display(), uid())));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not owned by uid {}", dir.display(), uid()),
+        ));
     }
     if md.mode() & 0o777 != 0o700 {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
@@ -39,10 +45,16 @@ pub fn ensure_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
     }
     let md = fs::symlink_metadata(dir)?;
     if md.file_type().is_symlink() || !md.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not a directory", dir.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a directory", dir.display()),
+        ));
     }
     if md.uid() != uid() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not owned by uid {}", dir.display(), uid())));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not owned by uid {}", dir.display(), uid()),
+        ));
     }
     if md.mode() & 0o777 != mode {
         fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
@@ -51,7 +63,13 @@ pub fn ensure_dir_mode(dir: &Path, mode: u32) -> io::Result<()> {
 }
 
 /// Opens with `O_NOFOLLOW | O_CLOEXEC`.
-pub fn open_nofollow(path: &Path, write: bool, create: bool, truncate: bool, mode: u32) -> io::Result<File> {
+pub fn open_nofollow(
+    path: &Path,
+    write: bool,
+    create: bool,
+    truncate: bool,
+    mode: u32,
+) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(write)
@@ -65,7 +83,9 @@ pub fn open_nofollow(path: &Path, write: bool, create: bool, truncate: bool, mod
 pub fn read_small(path: &Path) -> io::Result<String> {
     let mut f = open_nofollow(path, false, false, false, 0)?;
     let mut s = String::new();
-    Read::by_ref(&mut f).take(64 * 1024).read_to_string(&mut s)?;
+    Read::by_ref(&mut f)
+        .take(64 * 1024)
+        .read_to_string(&mut s)?;
     Ok(s)
 }
 
@@ -108,7 +128,11 @@ pub fn try_lock_exclusive(f: &File) -> io::Result<bool> {
         return Ok(true);
     }
     let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(false) } else { Err(e) }
+    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(false)
+    } else {
+        Err(e)
+    }
 }
 
 pub fn unlock(f: &File) {
@@ -132,14 +156,22 @@ pub fn verify_root_ancestors(path: &Path) -> Result<(), String> {
                     }
                 } else {
                     if md.uid() != 0 {
-                        return Err(format!("{} is not owned by root (uid {})", p.display(), md.uid()));
+                        return Err(format!(
+                            "{} is not owned by root (uid {})",
+                            p.display(),
+                            md.uid()
+                        ));
                     }
                     // /var/run (= /private/var/run through the /var symlink) is
                     // root:daemon 0775 on stock macOS; its parent is root-only and launchd
                     // owns it, so accept it under either spelling.
                     let exempt = p == Path::new("/private/var/run") || p == Path::new("/var/run");
                     if md.mode() & 0o022 != 0 && !exempt {
-                        return Err(format!("{} is group- or world-writable ({:o})", p.display(), md.mode() & 0o777));
+                        return Err(format!(
+                            "{} is group- or world-writable ({:o})",
+                            p.display(),
+                            md.mode() & 0o777
+                        ));
                     }
                 }
             }
@@ -159,8 +191,14 @@ mod tests {
     #[test]
     fn var_run_is_accepted_under_both_spellings() {
         // Stock macOS: /var -> private/var, /private/var/run is root:daemon 0775.
-        assert_eq!(verify_root_ancestors(Path::new("/var/run/awake-test-missing")), Ok(()));
-        assert_eq!(verify_root_ancestors(Path::new("/private/var/run/awake-test-missing")), Ok(()));
+        assert_eq!(
+            verify_root_ancestors(Path::new("/var/run/awake-test-missing")),
+            Ok(())
+        );
+        assert_eq!(
+            verify_root_ancestors(Path::new("/private/var/run/awake-test-missing")),
+            Ok(())
+        );
     }
 
     #[test]

@@ -9,8 +9,12 @@ use awake_platform::{files, paths};
 /// Support/awake/cooldown`, world-readable): a C guard trip whose client died before the
 /// revoke event still shows up in status and doctor.
 pub fn load_cooldown() -> Option<Cooldown> {
-    let user = files::read_small(&paths::user_cooldown()).ok().and_then(|s| Cooldown::parse(&s));
-    let daemon = files::read_small(std::path::Path::new(paths::DAEMON_COOLDOWN)).ok().and_then(|s| Cooldown::parse(&s));
+    let user = files::read_small(&paths::user_cooldown())
+        .ok()
+        .and_then(|s| Cooldown::parse(&s));
+    let daemon = files::read_small(std::path::Path::new(paths::DAEMON_COOLDOWN))
+        .ok()
+        .and_then(|s| Cooldown::parse(&s));
     match (user, daemon) {
         (Some(a), Some(b)) => Some(if b.until_unix > a.until_unix { b } else { a }),
         (a, b) => a.or(b),
@@ -31,20 +35,29 @@ pub struct UserState {
 
 impl Default for UserState {
     fn default() -> Self {
-        UserState { lid_reliability: LidReliability::Ok, reason: String::new() }
+        UserState {
+            lid_reliability: LidReliability::Ok,
+            reason: String::new(),
+        }
     }
 }
 
 pub fn load_state() -> UserState {
-    let Ok(s) = files::read_small(&paths::user_state()) else { return UserState::default() };
-    let Some(kv) = s.lines().next().and_then(|l| kv::parse_line(l, Some("v1"))) else { return UserState::default() };
+    let Ok(s) = files::read_small(&paths::user_state()) else {
+        return UserState::default();
+    };
+    let Some(kv) = s.lines().next().and_then(|l| kv::parse_line(l, Some("v1"))) else {
+        return UserState::default();
+    };
     UserState {
         lid_reliability: if kv::get(&kv, "lid_reliability") == Some("unreliable") {
             LidReliability::Unreliable
         } else {
             LidReliability::Ok
         },
-        reason: kv::get(&kv, "reason").and_then(awake_core::agent_proto::decode).unwrap_or_default(),
+        reason: kv::get(&kv, "reason")
+            .and_then(awake_core::agent_proto::decode)
+            .unwrap_or_default(),
     }
 }
 
@@ -63,5 +76,8 @@ pub fn save_state(st: &UserState) {
 }
 
 pub fn mark_unreliable(reason: &str) {
-    save_state(&UserState { lid_reliability: LidReliability::Unreliable, reason: reason.to_string() });
+    save_state(&UserState {
+        lid_reliability: LidReliability::Unreliable,
+        reason: reason.to_string(),
+    });
 }

@@ -33,7 +33,11 @@ impl Report {
 fn check_agent_plist(r: &mut Report, what: &str, plist: &Path, label: &str, required: bool) {
     if !plist.exists() {
         if required {
-            r.bad(what, "not installed (lid mode B needs it)", Some("awake setup"));
+            r.bad(
+                what,
+                "not installed (lid mode B needs it)",
+                Some("awake setup"),
+            );
         } else {
             r.ok(what, "not installed");
         }
@@ -42,7 +46,11 @@ fn check_agent_plist(r: &mut Report, what: &str, plist: &Path, label: &str, requ
     match setup::plist_program(plist) {
         Some(bin) if Path::new(&bin).exists() => {}
         Some(bin) => {
-            r.bad(what, &format!("points at a missing binary: {bin}"), Some("awake setup   (re-run from the binary you want to use)"));
+            r.bad(
+                what,
+                &format!("points at a missing binary: {bin}"),
+                Some("awake setup   (re-run from the binary you want to use)"),
+            );
             return;
         }
         None => r.warn(what, "could not read ProgramArguments", None),
@@ -51,7 +59,15 @@ fn check_agent_plist(r: &mut Report, what: &str, plist: &Path, label: &str, requ
     if loaded {
         r.ok(what, &format!("installed and loaded ({})", plist.display()));
     } else {
-        r.bad(what, "installed but not loaded", Some(&format!("launchctl bootstrap {} {}", setup::gui_domain(), plist.display())));
+        r.bad(
+            what,
+            "installed but not loaded",
+            Some(&format!(
+                "launchctl bootstrap {} {}",
+                setup::gui_domain(),
+                plist.display()
+            )),
+        );
     }
 }
 
@@ -61,7 +77,11 @@ pub fn run() -> i32 {
     println!("awake {} doctor\n", env!("CARGO_PKG_VERSION"));
 
     // Mechanism A.
-    match p.assertion_acquire(AssertKind::PreventUserIdleSystemSleep, "awake: doctor self-test", 5) {
+    match p.assertion_acquire(
+        AssertKind::PreventUserIdleSystemSleep,
+        "awake: doctor self-test",
+        5,
+    ) {
         Ok(id) => {
             let _ = p.assertion_release(id);
             r.ok("mechanism A (assertions)", "create + release works");
@@ -69,12 +89,20 @@ pub fn run() -> i32 {
         Err(e) => r.bad("mechanism A (assertions)", &e.msg, None),
     }
     match p.thermal() {
-        Thermal::Unknown => r.bad("thermal telemetry", "unknown (lid modes will refuse to start)", None),
+        Thermal::Unknown => r.bad(
+            "thermal telemetry",
+            "unknown (lid modes will refuse to start)",
+            None,
+        ),
         t => r.ok("thermal telemetry", t.as_str()),
     }
     match p.power() {
         Ok(pi) if pi.is_valid() => r.ok("power telemetry", &pi.describe()),
-        Ok(pi) => r.bad("power telemetry", &format!("invalid: {}", pi.describe()), None),
+        Ok(pi) => r.bad(
+            "power telemetry",
+            &format!("invalid: {}", pi.describe()),
+            None,
+        ),
         Err(e) => r.bad("power telemetry", &e.msg, None),
     }
 
@@ -88,11 +116,26 @@ pub fn run() -> i32 {
             Some("run the P0 hardware checklist (docs/hardware-acceptance.md), then rebuild"),
         );
     }
-    check_agent_plist(&mut r, "user watchdog LaunchAgent", &paths::user_watchdog_plist(), paths::LABEL_USER_WATCHDOG, bowner::compiled_in());
-    check_agent_plist(&mut r, "menubar login item", &paths::menubar_plist(), paths::LABEL_MENUBAR, false);
+    check_agent_plist(
+        &mut r,
+        "user watchdog LaunchAgent",
+        &paths::user_watchdog_plist(),
+        paths::LABEL_USER_WATCHDOG,
+        bowner::compiled_in(),
+    );
+    check_agent_plist(
+        &mut r,
+        "menubar login item",
+        &paths::menubar_plist(),
+        paths::LABEL_MENUBAR,
+        false,
+    );
     match bowner::marker_state() {
         None => r.ok("B owner marker", "none"),
-        Some((true, m)) => r.ok("B owner marker", &format!("held by pid {}", m.map(|m| m.pid).unwrap_or(0))),
+        Some((true, m)) => r.ok(
+            "B owner marker",
+            &format!("held by pid {}", m.map(|m| m.pid).unwrap_or(0)),
+        ),
         Some((false, _)) => r.bad(
             "B owner marker",
             "stale (owner gone); the bit may still be set",
@@ -104,13 +147,20 @@ pub fn run() -> i32 {
         r.warn(
             "lid reliability",
             &format!("B was seen to fail: {}", st.reason),
-            Some(&format!("use `awake --lid --no-sleep`; to reset: rm \"{}\"", paths::user_state().display())),
+            Some(&format!(
+                "use `awake --lid --no-sleep`; to reset: rm \"{}\"",
+                paths::user_state().display()
+            )),
         );
     }
     let wall = unix_secs(p.wall_now());
     let boot = p.boot_session_uuid().unwrap_or_default();
     if let Some(c) = state::load_cooldown().filter(|c| c.active(wall, &boot)) {
-        r.warn("thermal cooldown", &format!("lid sessions refused for {} s", c.until_unix - wall), None);
+        r.warn(
+            "thermal cooldown",
+            &format!("lid sessions refused for {} s", c.until_unix - wall),
+            None,
+        );
     }
 
     // Agent.
@@ -124,12 +174,22 @@ pub fn run() -> i32 {
     let installed = Path::new(paths::DAEMON_PLIST).exists();
     let marker = Path::new(paths::C_MARKER).exists();
     if !installed {
-        r.ok("daemon (C)", "not installed (only needed for --lid --no-sleep)");
+        r.ok(
+            "daemon (C)",
+            "not installed (only needed for --lid --no-sleep)",
+        );
         if Path::new(paths::DAEMON_BIN).exists() {
-            r.bad("daemon (C)", "binary present without plist (partial install)", Some("sudo awake daemon uninstall"));
+            r.bad(
+                "daemon (C)",
+                "binary present without plist (partial install)",
+                Some("sudo awake daemon uninstall"),
+            );
         }
     } else {
-        for (label, what) in [(paths::LABEL_DAEMON, "awaked job"), (paths::LABEL_DAEMON_WATCHDOG, "awaked watchdog job")] {
+        for (label, what) in [
+            (paths::LABEL_DAEMON, "awaked job"),
+            (paths::LABEL_DAEMON_WATCHDOG, "awaked watchdog job"),
+        ] {
             if setup::job_loaded(&format!("system/{label}")) {
                 r.ok(what, "loaded");
             } else {
@@ -142,14 +202,34 @@ pub fn run() -> i32 {
         }
         match cclient::daemon_status() {
             Ok(kv) => {
-                let g = |k: &str| kv.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()).unwrap_or_default();
+                let g = |k: &str| {
+                    kv.iter()
+                        .find(|(kk, _)| kk == k)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                };
                 if g("recovering") == "1" {
-                    r.bad("awaked", "recovering: a disable did not verify yet; it retries every ≤60 s", Some("sudo pmset -a disablesleep 0"));
+                    r.bad(
+                        "awaked",
+                        "recovering: a disable did not verify yet; it retries every ≤60 s",
+                        Some("sudo pmset -a disablesleep 0"),
+                    );
                 } else {
-                    r.ok("awaked", &format!("reachable · lease {} · last revoke {}", g("lease"), g("last_revoke")));
+                    r.ok(
+                        "awaked",
+                        &format!(
+                            "reachable · lease {} · last revoke {}",
+                            g("lease"),
+                            g("last_revoke")
+                        ),
+                    );
                 }
             }
-            Err(e) => r.bad("awaked", &format!("unreachable: {e}"), Some("sudo launchctl kickstart -k system/local.awake.awaked")),
+            Err(e) => r.bad(
+                "awaked",
+                &format!("unreachable: {e}"),
+                Some("sudo launchctl kickstart -k system/local.awake.awaked"),
+            ),
         }
     }
 
@@ -176,7 +256,10 @@ pub fn run() -> i32 {
         println!("No problems found.");
         0
     } else {
-        println!("{} problem(s) found. Recovery: `sudo pmset -a disablesleep 0` always restores normal sleep.", r.problems);
+        println!(
+            "{} problem(s) found. Recovery: `sudo pmset -a disablesleep 0` always restores normal sleep.",
+            r.problems
+        );
         1
     }
 }

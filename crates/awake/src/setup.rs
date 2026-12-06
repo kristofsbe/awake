@@ -17,7 +17,9 @@ pub fn gui_domain() -> String {
 
 /// XML-escapes a path for a plist `<string>`.
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub fn render(template: &str, bin: &Path) -> String {
@@ -34,18 +36,29 @@ pub fn plist_program(path: &Path) -> Option<String> {
     let after = s.split("<key>ProgramArguments</key>").nth(1)?;
     let start = after.find("<string>")? + "<string>".len();
     let end = after[start..].find("</string>")?;
-    Some(after[start..start + end].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    Some(
+        after[start..start + end]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 pub fn job_loaded(domain_label: &str) -> bool {
-    exec::launchctl(&["print", domain_label]).map(|o| o.success()).unwrap_or(false)
+    exec::launchctl(&["print", domain_label])
+        .map(|o| o.success())
+        .unwrap_or(false)
 }
 
 /// Boots a user job out and waits (up to 5 s) until it is gone: `bootout` is
 /// asynchronous, and an immediate `bootstrap` of the same label can fail.
 fn bootout(label: &str) {
     let target = format!("{}/{label}", gui_domain());
-    let loaded = || exec::launchctl(&["print", &target]).map(|o| o.success()).unwrap_or(false);
+    let loaded = || {
+        exec::launchctl(&["print", &target])
+            .map(|o| o.success())
+            .unwrap_or(false)
+    };
     if !loaded() {
         return;
     }
@@ -57,11 +70,16 @@ fn bootout(label: &str) {
 }
 
 fn bootstrap(plist: &Path) -> Result<(), String> {
-    let out = exec::launchctl(&["bootstrap", &gui_domain(), &plist.to_string_lossy()]).map_err(|e| e.to_string())?;
+    let out = exec::launchctl(&["bootstrap", &gui_domain(), &plist.to_string_lossy()])
+        .map_err(|e| e.to_string())?;
     if out.success() {
         Ok(())
     } else {
-        Err(format!("launchctl bootstrap exited {:?}: {}", out.exit_code(), out.stdout.trim()))
+        Err(format!(
+            "launchctl bootstrap exited {:?}: {}",
+            out.exit_code(),
+            out.stdout.trim()
+        ))
     }
 }
 
@@ -107,7 +125,11 @@ pub fn setup(login: bool) -> i32 {
     bootout(paths::LABEL_USER_WATCHDOG);
     if let Err(e) = bootstrap(&wd) {
         eprintln!("awake: loading the watchdog failed: {e}");
-        eprintln!("       (the user watchdog needs a logged-in GUI session: `launchctl bootstrap {} {}`)", gui_domain(), wd.display());
+        eprintln!(
+            "       (the user watchdog needs a logged-in GUI session: `launchctl bootstrap {} {}`)",
+            gui_domain(),
+            wd.display()
+        );
         return 1;
     }
     println!("✓ user watchdog loaded: {}", wd.display());
@@ -117,7 +139,9 @@ pub fn setup(login: bool) -> i32 {
             return 1;
         }
         if crate::agent::is_running() {
-            println!("✓ menubar login item installed (an agent is running now; it starts at next login)");
+            println!(
+                "✓ menubar login item installed (an agent is running now; it starts at next login)"
+            );
         } else {
             bootout(paths::LABEL_MENUBAR);
             match bootstrap(&paths::menubar_plist()) {
@@ -139,6 +163,9 @@ pub fn unsetup() -> i32 {
             Err(e) => eprintln!("awake: removing {}: {e}", p.display()),
         }
     }
-    println!("User LaunchAgents removed. State in {} was kept; delete it to remove everything.", paths::user_support_dir().display());
+    println!(
+        "User LaunchAgents removed. State in {} was kept; delete it to remove everything.",
+        paths::user_support_dir().display()
+    );
     0
 }

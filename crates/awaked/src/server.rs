@@ -3,18 +3,20 @@
 //! `pmset` runs through the non-blocking writer, client I/O is non-blocking with
 //! deadlines, and guard evaluation never waits on a client.
 
+use crate::dpaths;
 use crate::realio::RealIo;
 use awake_core::cmarker::CMarker;
 use awake_core::conf::DaemonConf;
 use awake_core::cooldown::{Cooldown, lid_block_reason};
-use awake_core::daemon_proto::{ErrCode, MAX_LINE, PROTO_VERSION, Request, err_line, event_line, ok_line, parse_request};
+use awake_core::daemon_proto::{
+    ErrCode, MAX_LINE, PROTO_VERSION, Request, err_line, event_line, ok_line, parse_request,
+};
 use awake_core::guards::{COOLDOWN_SECS, STALE_NS};
 use awake_core::platform::{Platform, unix_secs};
 use awake_core::time::NS_PER_SEC;
 use awake_core::types::{PowerInfo, PowerSource, Thermal, Tri};
 use awake_core::writer::{Writer, WriterEvent};
 use awake_core::{MonoNs, pmset};
-use crate::dpaths;
 use awake_platform::kq::{Filter, Kqueue};
 use awake_platform::{clock, exec, files, log, sock};
 use std::collections::HashMap;
@@ -138,7 +140,10 @@ impl Daemon {
             Err(e) => (None, Some(format!("{}: {e}", dpaths::conf()))),
         };
         if let Some(e) = &conf_error {
-            log::error("conf_invalid", &format!("err={} grants=refused", log::field(e)));
+            log::error(
+                "conf_invalid",
+                &format!("err={} grants=refused", log::field(e)),
+            );
         }
         files::ensure_dir_mode(Path::new(&dpaths::run_dir()), 0o755)?;
         files::ensure_dir_mode(Path::new(&dpaths::support_dir()), 0o755)?;
@@ -212,7 +217,10 @@ impl Daemon {
             let ev = self.writer.start_recovery(&mut self.io);
             self.on_writer_events(ev);
         } else if crate::realio::live_sleep_disabled(&self.io.p).unwrap_or(false) {
-            log::warn("foreign_sleep_disabled", "marker=absent action=leave_untouched");
+            log::warn(
+                "foreign_sleep_disabled",
+                "marker=absent action=leave_untouched",
+            );
             self.foreign_logged = true;
         }
         self.sample_power();
@@ -237,13 +245,20 @@ impl Daemon {
                             return code;
                         }
                     }
-                    (u, Filter::Read) if u >= TOK_CLIENT_BASE => self.on_readable(u - TOK_CLIENT_BASE, ev.eof),
+                    (u, Filter::Read) if u >= TOK_CLIENT_BASE => {
+                        self.on_readable(u - TOK_CLIENT_BASE, ev.eof)
+                    }
                     (u, Filter::Write) if u >= TOK_CLIENT_BASE => self.flush(u - TOK_CLIENT_BASE),
                     (TOK_PROC, Filter::Proc) => {
                         let pid = ev.ident as i32;
                         // EV_ONESHOT: the watch is gone; drop every connection of that pid.
                         self.proc_watch.remove(&pid);
-                        let ids: Vec<usize> = self.clients.iter().filter(|(_, c)| c.pid == pid).map(|(i, _)| *i).collect();
+                        let ids: Vec<usize> = self
+                            .clients
+                            .iter()
+                            .filter(|(_, c)| c.pid == pid)
+                            .map(|(i, _)| *i)
+                            .collect();
                         for id in ids {
                             if let Some(c) = self.clients.get_mut(&id) {
                                 c.pid = -1; // watch already consumed
@@ -265,11 +280,21 @@ impl Daemon {
                 Ok(s) => s,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                 // A peer that reset before accept, or a signal: just move on.
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ECONNABORTED | libc::EINTR | libc::EPROTO)) => continue,
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::ECONNABORTED | libc::EINTR | libc::EPROTO)
+                    ) =>
+                {
+                    continue;
+                }
                 Err(e) => {
                     // EMFILE and friends: the level-triggered listener would fire again
                     // at once. Pause it for a second (re-added from the timer).
-                    log::error("accept", &format!("err={} listener=paused_1s", log::field(&e.to_string())));
+                    log::error(
+                        "accept",
+                        &format!("err={} listener=paused_1s", log::field(&e.to_string())),
+                    );
                     self.kq.del_read(self.listener.as_raw_fd());
                     self.listen_paused_until = Some(now().plus_secs(1));
                     return;
@@ -287,17 +312,30 @@ impl Daemon {
                 // is truncated at 1 MiB, which would erase the history).
                 self.unauthorized_count += 1;
                 let t = now();
-                if self.unauthorized_logged_at.is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC) {
-                    log::warn("unauthorized", &format!("uid={uid} count={}", self.unauthorized_count));
+                if self
+                    .unauthorized_logged_at
+                    .is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC)
+                {
+                    log::warn(
+                        "unauthorized",
+                        &format!("uid={uid} count={}", self.unauthorized_count),
+                    );
                     self.unauthorized_logged_at = Some(t);
                     self.unauthorized_count = 0;
                 }
                 continue; // dropped = closed
             }
-            let limit = if uid == 0 { MAX_CONNS + ROOT_EXTRA_CONNS } else { MAX_CONNS };
+            let limit = if uid == 0 {
+                MAX_CONNS + ROOT_EXTRA_CONNS
+            } else {
+                MAX_CONNS
+            };
             if self.clients.len() >= limit || self.shutting_down.is_some() {
                 let t = now();
-                if self.refused_logged_at.is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC) {
+                if self
+                    .refused_logged_at
+                    .is_none_or(|l| t.since(l) >= 10 * NS_PER_SEC)
+                {
                     log::warn("conn_refused", &format!("uid={uid} reason=limit"));
                     self.refused_logged_at = Some(t);
                 }
@@ -351,7 +389,9 @@ impl Daemon {
         let mut lines = Vec::new();
         let mut drop_reason = None;
         {
-            let Some(c) = self.clients.get_mut(&id) else { return };
+            let Some(c) = self.clients.get_mut(&id) else {
+                return;
+            };
             let mut buf = [0u8; 512];
             loop {
                 match c.stream.read(&mut buf) {
@@ -484,7 +524,9 @@ impl Daemon {
 
     /// Removes a client. Dropping a lease holder = release.
     fn drop_client(&mut self, id: usize, reason: &str) {
-        let Some(c) = self.clients.remove(&id) else { return };
+        let Some(c) = self.clients.remove(&id) else {
+            return;
+        };
         let fd = c.stream.as_raw_fd();
         self.kq.del_read(fd);
         if c.write_armed {
@@ -500,7 +542,10 @@ impl Daemon {
             }
         }
         if self.lease.as_ref().is_some_and(|l| l.client == id) {
-            log::info("lease_holder_gone", &format!("reason={reason} pid={}", c.pid));
+            log::info(
+                "lease_holder_gone",
+                &format!("reason={reason} pid={}", c.pid),
+            );
             self.end_lease(&format!("client_{reason}"), false);
         }
         if self.pending.as_ref().is_some_and(|l| l.client == id) {
@@ -529,10 +574,19 @@ impl Daemon {
                     if let Some(c) = self.clients.get_mut(&id) {
                         c.hello = true;
                     }
-                    self.send(id, &ok_line(&format!("awaked {PROTO_VERSION} {}", env!("CARGO_PKG_VERSION"))));
+                    self.send(
+                        id,
+                        &ok_line(&format!(
+                            "awaked {PROTO_VERSION} {}",
+                            env!("CARGO_PKG_VERSION")
+                        )),
+                    );
                 }
                 _ => {
-                    self.send(id, &err_line(ErrCode::BadRequest, "HELLO 1 must come first"));
+                    self.send(
+                        id,
+                        &err_line(ErrCode::BadRequest, "HELLO 1 must come first"),
+                    );
                     self.close_after_flush(id);
                 }
             }
@@ -545,18 +599,39 @@ impl Daemon {
                 let s = self.status_line();
                 self.send(id, &ok_line(&s));
             }
-            Request::Grant { total_secs, min_battery } => self.grant(id, total_secs, min_battery),
-            Request::Modify { lease, total_secs, min_battery } => {
-                let cap = self.conf.as_ref().map(|c| c.max_session_secs()).unwrap_or(0);
+            Request::Grant {
+                total_secs,
+                min_battery,
+            } => self.grant(id, total_secs, min_battery),
+            Request::Modify {
+                lease,
+                total_secs,
+                min_battery,
+            } => {
+                let cap = self
+                    .conf
+                    .as_ref()
+                    .map(|c| c.max_session_secs())
+                    .unwrap_or(0);
                 if self.lease_lapsed(id, lease) {
                     return;
                 }
-                let Some(l) = self.lease.as_mut().filter(|l| l.id == lease && l.client == id) else {
+                let Some(l) = self
+                    .lease
+                    .as_mut()
+                    .filter(|l| l.id == lease && l.client == id)
+                else {
                     self.send(id, &err_line(ErrCode::Expired, "no such lease"));
                     return;
                 };
                 if total_secs < 60 || total_secs > cap {
-                    self.send(id, &err_line(ErrCode::BadRequest, &format!("total_secs must be 60..={cap}")));
+                    self.send(
+                        id,
+                        &err_line(
+                            ErrCode::BadRequest,
+                            &format!("total_secs must be 60..={cap}"),
+                        ),
+                    );
                     return;
                 }
                 l.deadline = now().plus_secs(total_secs);
@@ -564,7 +639,10 @@ impl Daemon {
                 if let Some(c) = &self.conf {
                     l.floor = c.floor_for(min_battery);
                 }
-                log::info("lease_modified", &format!("lease={lease} secs={total_secs} floor={}", l.floor));
+                log::info(
+                    "lease_modified",
+                    &format!("lease={lease} secs={total_secs} floor={}", l.floor),
+                );
                 self.send(id, &ok_line(&total_secs.to_string()));
             }
             Request::Renew(lease) => {
@@ -572,7 +650,11 @@ impl Daemon {
                     return;
                 }
                 let t = now();
-                match self.lease.as_mut().filter(|l| l.id == lease && l.client == id) {
+                match self
+                    .lease
+                    .as_mut()
+                    .filter(|l| l.id == lease && l.client == id)
+                {
                     Some(l) => {
                         l.last_renew = t;
                         let rem = t.secs_until(l.deadline);
@@ -582,7 +664,11 @@ impl Daemon {
                 }
             }
             Request::Release { lease, sleep } => {
-                if self.lease.as_ref().is_some_and(|l| l.id == lease && l.client == id) {
+                if self
+                    .lease
+                    .as_ref()
+                    .is_some_and(|l| l.id == lease && l.client == id)
+                {
                     self.end_lease(if sleep { "released_sleep" } else { "released" }, false);
                 }
                 self.send(id, &ok_line(""));
@@ -594,8 +680,16 @@ impl Daemon {
     /// next 1 s tick noticed) must not revive the lease: end it now and say so.
     fn lease_lapsed(&mut self, id: usize, lease: u64) -> bool {
         let t = now();
-        let ttl = self.conf.as_ref().map(|c| c.lease_ttl_secs as u64 * NS_PER_SEC).unwrap_or(0);
-        let reason = match self.lease.as_ref().filter(|l| l.id == lease && l.client == id && l.enabled) {
+        let ttl = self
+            .conf
+            .as_ref()
+            .map(|c| c.lease_ttl_secs as u64 * NS_PER_SEC)
+            .unwrap_or(0);
+        let reason = match self
+            .lease
+            .as_ref()
+            .filter(|l| l.id == lease && l.client == id && l.enabled)
+        {
             Some(l) if t >= l.deadline => "deadline",
             Some(l) if t.since(l.last_renew) > ttl => "lease_expired",
             _ => return false,
@@ -618,11 +712,19 @@ impl Daemon {
             return Some((ErrCode::GuardTelemetry, "thermal state unknown".into()));
         }
         if self.thermal.at_least(conf.thermal_cutoff) {
-            return Some((ErrCode::GuardThermal, format!("thermal {} >= cutoff", self.thermal)));
+            return Some((
+                ErrCode::GuardThermal,
+                format!("thermal {} >= cutoff", self.thermal),
+            ));
         }
         let p = match self.last_power {
             Some(p) if !self.last_power_invalid && t.since(p.sampled_at) < ARM_FRESH_NS => p,
-            _ => return Some((ErrCode::GuardTelemetry, "power telemetry invalid or stale".into())),
+            _ => {
+                return Some((
+                    ErrCode::GuardTelemetry,
+                    "power telemetry invalid or stale".into(),
+                ));
+            }
         };
         if !conf.allow_battery && p.source != PowerSource::Ac {
             return Some((ErrCode::NotAllowedOnBattery, "allow_battery = false".into()));
@@ -630,7 +732,12 @@ impl Daemon {
         if p.source == PowerSource::Battery {
             match p.battery_pct {
                 Some(pct) if pct > floor => {}
-                Some(pct) => return Some((ErrCode::GuardBattery, format!("battery {pct} % <= floor {floor} %"))),
+                Some(pct) => {
+                    return Some((
+                        ErrCode::GuardBattery,
+                        format!("battery {pct} % <= floor {floor} %"),
+                    ));
+                }
                 None => return Some((ErrCode::GuardTelemetry, "battery level unknown".into())),
             }
         }
@@ -640,7 +747,10 @@ impl Daemon {
     fn grant(&mut self, id: usize, total_secs: u64, min_battery: Option<u8>) {
         let Some(conf) = self.conf.clone() else {
             let e = self.conf_error.clone().unwrap_or_default();
-            self.send(id, &err_line(ErrCode::Internal, &format!("daemon config invalid: {e}")));
+            self.send(
+                id,
+                &err_line(ErrCode::Internal, &format!("daemon config invalid: {e}")),
+            );
             return;
         };
         if self.lease.is_some() || self.pending.is_some() {
@@ -648,26 +758,56 @@ impl Daemon {
             return;
         }
         if !self.writer.is_idle() || self.writer.needs_fast_tick() || self.shutting_down.is_some() {
-            self.send(id, &err_line(ErrCode::Recovering, "the SleepDisabled writer is busy, recovering, or putting the Mac to sleep"));
+            self.send(
+                id,
+                &err_line(
+                    ErrCode::Recovering,
+                    "the SleepDisabled writer is busy, recovering, or putting the Mac to sleep",
+                ),
+            );
             return;
         }
         let cap = conf.max_session_secs();
         if total_secs < 60 || total_secs > cap {
-            self.send(id, &err_line(ErrCode::BadRequest, &format!("total_secs must be 60..={cap}")));
+            self.send(
+                id,
+                &err_line(
+                    ErrCode::BadRequest,
+                    &format!("total_secs must be 60..={cap}"),
+                ),
+            );
             return;
         }
         let floor = conf.floor_for(min_battery);
         if let Some((code, text)) = self.guard_refusal(floor) {
-            log::info("grant_refused", &format!("code={} why={}", code.as_str(), log::field(&text)));
+            log::info(
+                "grant_refused",
+                &format!("code={} why={}", code.as_str(), log::field(&text)),
+            );
             self.send(id, &err_line(code, &text));
             return;
         }
         let t = now();
-        let lease = Lease { id: clock::random_u64() >> 12, client: id, deadline: t.plus_secs(total_secs), last_renew: t, floor, enabled: false };
-        let (uid, pid) = self.clients.get(&id).map(|c| (c.uid, c.pid)).unwrap_or((0, -1));
+        let lease = Lease {
+            id: clock::random_u64() >> 12,
+            client: id,
+            deadline: t.plus_secs(total_secs),
+            last_renew: t,
+            floor,
+            enabled: false,
+        };
+        let (uid, pid) = self
+            .clients
+            .get(&id)
+            .map(|c| (c.uid, c.pid))
+            .unwrap_or((0, -1));
         let marker = CMarker {
             lease: lease.id,
-            boot: self.io.p.boot_session_uuid().unwrap_or_else(|_| "unknown".into()),
+            boot: self
+                .io
+                .p
+                .boot_session_uuid()
+                .unwrap_or_else(|_| "unknown".into()),
             uid,
             pid,
             granted_wall: wall(),
@@ -675,7 +815,13 @@ impl Daemon {
         };
         match self.writer.start_enable(&mut self.io, marker) {
             Ok(()) => {
-                log::info("grant_enabling", &format!("lease={} secs={total_secs} floor={floor} pid={pid}", lease.id));
+                log::info(
+                    "grant_enabling",
+                    &format!(
+                        "lease={} secs={total_secs} floor={floor} pid={pid}",
+                        lease.id
+                    ),
+                );
                 self.pending = Some(lease);
                 self.pending_cancelled = false;
             }
@@ -698,10 +844,15 @@ impl Daemon {
         }
         if reason == "guard_thermal" {
             let boot = self.io.p.boot_session_uuid().unwrap_or_default();
-            let c = Cooldown { until_unix: wall() + COOLDOWN_SECS, boot };
+            let c = Cooldown {
+                until_unix: wall() + COOLDOWN_SECS,
+                boot,
+            };
             let _ = files::write_durable(Path::new(&dpaths::cooldown()), &c.format(), 0o644);
         }
-        let ev = self.writer.request_disable(&mut self.io, sleep_after(reason));
+        let ev = self
+            .writer
+            .request_disable(&mut self.io, sleep_after(reason));
         self.on_writer_events(ev);
         if notify && self.clients.contains_key(&l.client) {
             self.send(l.client, &event_line("revoked", reason));
@@ -773,7 +924,8 @@ impl Daemon {
         // Client deadlines.
         let mut to_drop = Vec::new();
         for (id, c) in &self.clients {
-            let holds = self.lease.as_ref().is_some_and(|l| l.client == *id) || self.pending.as_ref().is_some_and(|l| l.client == *id);
+            let holds = self.lease.as_ref().is_some_and(|l| l.client == *id)
+                || self.pending.as_ref().is_some_and(|l| l.client == *id);
             if !c.hello && t >= c.hello_deadline {
                 to_drop.push((*id, "hello_timeout"));
             } else if c.write_deadline.is_some_and(|d| t >= d) {
@@ -796,7 +948,9 @@ impl Daemon {
         self.poll_status_child(t);
 
         if let Some(since) = self.shutting_down {
-            if (self.writer.is_idle() && !self.writer.needs_fast_tick()) || t.since(since) >= SHUTDOWN_GRACE_NS {
+            if (self.writer.is_idle() && !self.writer.needs_fast_tick())
+                || t.since(since) >= SHUTDOWN_GRACE_NS
+            {
                 log::info("shutdown", &format!("writer={}", self.writer.state_name()));
                 let _ = std::fs::remove_file(dpaths::sock());
                 return Some(0);
@@ -831,7 +985,9 @@ impl Daemon {
             reason = Some("lease_expired");
         } else if self.thermal.at_least(conf.thermal_cutoff) {
             reason = Some("guard_thermal");
-        } else if self.thermal_unknown_since.is_some_and(|s| t.since(s) > STALE_NS)
+        } else if self
+            .thermal_unknown_since
+            .is_some_and(|s| t.since(s) > STALE_NS)
             || (self.last_power_invalid && five)
             || t.since(self.last_power_at) > STALE_NS
         {
@@ -839,7 +995,9 @@ impl Daemon {
         } else if let Some(p) = self.last_power {
             if !conf.allow_battery && p.source != PowerSource::Ac {
                 reason = Some("not_allowed_on_battery");
-            } else if p.source == PowerSource::Battery && p.battery_pct.is_some_and(|pct| pct <= l.floor) {
+            } else if p.source == PowerSource::Battery
+                && p.battery_pct.is_some_and(|pct| pct <= l.floor)
+            {
                 reason = Some("guard_battery");
             }
         }
@@ -856,7 +1014,11 @@ impl Daemon {
             match c.try_wait() {
                 Ok(Some(_)) => {
                     if let Some(out) = c.output() {
-                        self.persisted = if out.success() { pmset::parse_sleep_disabled(&out.stdout) } else { Tri::Unknown };
+                        self.persisted = if out.success() {
+                            pmset::parse_sleep_disabled(&out.stdout)
+                        } else {
+                            Tri::Unknown
+                        };
                     }
                     self.persisted_at = Some(t);
                     self.status_child = None;
@@ -875,8 +1037,13 @@ impl Daemon {
             return;
         }
         // Only refresh while someone is asking for STATUS (no idle process spawning).
-        let wanted = self.status_wanted_at.is_some_and(|w| t.since(w) < 120 * NS_PER_SEC);
-        let due = wanted && self.persisted_at.is_none_or(|p| t.since(p) >= 30 * NS_PER_SEC);
+        let wanted = self
+            .status_wanted_at
+            .is_some_and(|w| t.since(w) < 120 * NS_PER_SEC);
+        let due = wanted
+            && self
+                .persisted_at
+                .is_none_or(|p| t.since(p) >= 30 * NS_PER_SEC);
         if due
             && !self.writer.needs_fast_tick()
             && let Ok(c) = exec::spawn(&crate::realio::pmset_path_pub(), &["-g"], true)
@@ -903,11 +1070,16 @@ impl Daemon {
 
     fn status_line(&self) -> String {
         let t = now();
-        let live = crate::realio::live_sleep_disabled(&self.io.p).map(|b| if b { "1" } else { "0" }).unwrap_or("?");
+        let live = crate::realio::live_sleep_disabled(&self.io.p)
+            .map(|b| if b { "1" } else { "0" })
+            .unwrap_or("?");
         let lease = self.lease.as_ref();
         let wall_now = wall();
         let boot = self.io.p.boot_session_uuid().unwrap_or_default();
-        let cooldown = load_cooldown().filter(|c| c.active(wall_now, &boot)).map(|c| c.until_unix.to_string()).unwrap_or_else(|| "none".into());
+        let cooldown = load_cooldown()
+            .filter(|c| c.active(wall_now, &boot))
+            .map(|c| c.until_unix.to_string())
+            .unwrap_or_else(|| "none".into());
         let ob = |v: Option<bool>| match v {
             Some(true) => "1",
             Some(false) => "0",
@@ -916,11 +1088,24 @@ impl Daemon {
         format!(
             "sleep_disabled_live={live} sleep_disabled_persisted={} marker={} lease={} remaining={} power={} battery={} thermal={} lid={} desktop_mode={} cooldown_until={cooldown} recovering={} last_revoke={} writer={}",
             self.persisted.as_str(),
-            if Path::new(&dpaths::marker()).exists() { 1 } else { 0 },
-            lease.map(|l| l.id.to_string()).unwrap_or_else(|| "none".into()),
-            lease.map(|l| t.secs_until(l.deadline).to_string()).unwrap_or_else(|| "0".into()),
-            self.last_power.map(|p| p.source.as_str()).unwrap_or("unknown"),
-            self.last_power.and_then(|p| p.battery_pct).map(|b| b.to_string()).unwrap_or_else(|| "na".into()),
+            if Path::new(&dpaths::marker()).exists() {
+                1
+            } else {
+                0
+            },
+            lease
+                .map(|l| l.id.to_string())
+                .unwrap_or_else(|| "none".into()),
+            lease
+                .map(|l| t.secs_until(l.deadline).to_string())
+                .unwrap_or_else(|| "0".into()),
+            self.last_power
+                .map(|p| p.source.as_str())
+                .unwrap_or("unknown"),
+            self.last_power
+                .and_then(|p| p.battery_pct)
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "na".into()),
             self.thermal.as_str(),
             ob(self.io.p.lid_closed()),
             ob(self.io.p.desktop_mode()),
@@ -932,5 +1117,7 @@ impl Daemon {
 }
 
 fn load_cooldown() -> Option<Cooldown> {
-    files::read_small(Path::new(&dpaths::cooldown())).ok().and_then(|s| Cooldown::parse(&s))
+    files::read_small(Path::new(&dpaths::cooldown()))
+        .ok()
+        .and_then(|s| Cooldown::parse(&s))
 }

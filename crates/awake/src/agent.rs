@@ -39,7 +39,8 @@ fn bind_path() -> Result<PathBuf> {
         return Ok(pref);
     }
     let dir = fb.parent().expect("fallback has a parent").to_path_buf();
-    files::ensure_private_dir(&dir).map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
+    files::ensure_private_dir(&dir)
+        .map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
     Ok(fb)
 }
 
@@ -55,19 +56,29 @@ pub fn acquire() -> Result<AgentGuard> {
         .map_err(|e| Error::internal(format!("{}: {e}", paths::user_support_dir().display())))?;
     let lock = files::open_nofollow(&paths::agent_lock(), true, true, false, 0o600)?;
     if !files::try_lock_exclusive(&lock)? {
-        return Err(Error::busy("another awake agent (menubar or headless) is already running"));
+        return Err(Error::busy(
+            "another awake agent (menubar or headless) is already running",
+        ));
     }
     let sock_path = bind_path()?;
     // We hold the agent lock, so any existing socket file is stale.
     if let Ok(md) = std::fs::symlink_metadata(&sock_path) {
         if md.uid() != uid() {
-            return Err(Error::internal(format!("{} is owned by another user", sock_path.display())));
+            return Err(Error::internal(format!(
+                "{} is owned by another user",
+                sock_path.display()
+            )));
         }
         let _ = std::fs::remove_file(&sock_path);
     }
-    let listener = UnixListener::bind(&sock_path).map_err(|e| Error::internal(format!("bind {}: {e}", sock_path.display())))?;
+    let listener = UnixListener::bind(&sock_path)
+        .map_err(|e| Error::internal(format!("bind {}: {e}", sock_path.display())))?;
     std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(AgentGuard { _lock: lock, sock_path, listener })
+    Ok(AgentGuard {
+        _lock: lock,
+        sock_path,
+        listener,
+    })
 }
 
 /// Encodes a request for `START`. `-t` becomes an absolute wall-clock deadline.
@@ -79,7 +90,10 @@ pub fn request_to_message(req: &Request, p: &dyn Platform) -> Message {
         EndRequest::For(s) => {
             m.push("end", "deadline");
             m.push("deadline_wall", now + s);
-            m.push("desc", format!("for {}", awake_core::time::format_duration(*s)));
+            m.push(
+                "desc",
+                format!("for {}", awake_core::time::format_duration(*s)),
+            );
             // The exact length too: re-deriving it from whole wall seconds can lose a
             // second (`-t 1m --lid --no-sleep` would then be under the 1 min minimum).
             m.push("secs", s);
@@ -144,19 +158,44 @@ pub fn message_to_request(m: &Message) -> Result<Request> {
         "deadline" => match m.get("secs").and_then(|v| v.parse().ok()) {
             Some(secs) => EndRequest::For(secs),
             None => {
-                let w: u64 = m.get("deadline_wall").and_then(|v| v.parse().ok()).ok_or_else(|| bad("deadline_wall"))?;
-                let desc = m.get("desc").map(str::to_string).unwrap_or_else(|| "until deadline".into());
+                let w: u64 = m
+                    .get("deadline_wall")
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| bad("deadline_wall"))?;
+                let desc = m
+                    .get("desc")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "until deadline".into());
                 EndRequest::Until { wall_unix: w, desc }
             }
         },
-        "pid" | "pid_capped" => EndRequest::Pid(m.get("pid").and_then(|v| v.parse().ok()).ok_or_else(|| bad("pid"))?),
-        "app" | "app_capped" => EndRequest::App(m.get("app").filter(|a| !a.is_empty()).ok_or_else(|| bad("app"))?.to_string()),
-        "command" => return Err(Error::usage("`awake start -- CMD` is not supported: commands run in the foreground only")),
+        "pid" | "pid_capped" => EndRequest::Pid(
+            m.get("pid")
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| bad("pid"))?,
+        ),
+        "app" | "app_capped" => EndRequest::App(
+            m.get("app")
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| bad("app"))?
+                .to_string(),
+        ),
+        "command" => {
+            return Err(Error::usage(
+                "`awake start -- CMD` is not supported: commands run in the foreground only",
+            ));
+        }
         other => return Err(bad(other)),
     };
-    let deadline = match (m.get("cap_secs").and_then(|v| v.parse().ok()), m.get("cap_wall").and_then(|v| v.parse::<u64>().ok())) {
+    let deadline = match (
+        m.get("cap_secs").and_then(|v| v.parse().ok()),
+        m.get("cap_wall").and_then(|v| v.parse::<u64>().ok()),
+    ) {
         (Some(secs), _) => Some(EndRequest::For(secs)),
-        (None, Some(w)) => Some(EndRequest::Until { wall_unix: w, desc: m.get("cap_desc").unwrap_or("until deadline").to_string() }),
+        (None, Some(w)) => Some(EndRequest::Until {
+            wall_unix: w,
+            desc: m.get("cap_desc").unwrap_or("until deadline").to_string(),
+        }),
         (None, None) => None,
     };
     let capped_end = matches!(m.get("end"), Some("pid_capped" | "app_capped"));
@@ -166,8 +205,14 @@ pub fn message_to_request(m: &Message) -> Result<Request> {
     Ok(Request {
         end,
         deadline,
-        display: m.get("display").and_then(DisplayPolicy::parse).unwrap_or(DisplayPolicy::MaySleep),
-        lid: m.get("lid").and_then(LidMode::parse).unwrap_or(LidMode::Off),
+        display: m
+            .get("display")
+            .and_then(DisplayPolicy::parse)
+            .unwrap_or(DisplayPolicy::MaySleep),
+        lid: m
+            .get("lid")
+            .and_then(LidMode::parse)
+            .unwrap_or(LidMode::Off),
         min_battery: m.get("min_battery").and_then(|v| v.parse().ok()),
         thermal_cutoff: m.get("thermal").and_then(Thermal::parse),
         max_secs: m.get("max_secs").and_then(|v| v.parse().ok()),
@@ -190,7 +235,9 @@ fn handle_line(h: &EngineHandle, line: &str) -> String {
         "STOP" => {
             let was = h.snapshot().active;
             h.stop();
-            Message::new("OK").with("stopped", if was { "1" } else { "0" }).to_line()
+            Message::new("OK")
+                .with("stopped", if was { "1" } else { "0" })
+                .to_line()
         }
         "STATUS" => {
             h.refresh();
@@ -234,7 +281,9 @@ pub fn serve(h: EngineHandle, listener: UnixListener) {
             continue;
         };
         let h = h.clone();
-        let _ = std::thread::Builder::new().name("agent-conn".into()).spawn(move || serve_conn(&h, stream));
+        let _ = std::thread::Builder::new()
+            .name("agent-conn".into())
+            .spawn(move || serve_conn(&h, stream));
     }
 }
 
@@ -257,8 +306,14 @@ pub fn start_background(guard: AgentGuard) -> EngineHandle {
     let listener = guard.listener;
     // The guard's lock must live as long as the process.
     std::mem::forget(guard._lock);
-    std::thread::Builder::new().name("agent-accept".into()).spawn(move || serve(hl, listener)).expect("spawn accept thread");
-    log::info("agent_started", &format!("sock={}", log::field(&sock_path.to_string_lossy())));
+    std::thread::Builder::new()
+        .name("agent-accept".into())
+        .spawn(move || serve(hl, listener))
+        .expect("spawn accept thread");
+    log::info(
+        "agent_started",
+        &format!("sock={}", log::field(&sock_path.to_string_lossy())),
+    );
     h
 }
 
@@ -302,12 +357,19 @@ pub fn run_headless() -> i32 {
 /// local account must not be able to impersonate an absent agent.
 fn connect() -> Option<UnixStream> {
     let (pref, fb) = paths::agent_socket_candidates();
-    let p = if pref.as_os_str().len() < paths::SUN_PATH_MAX { pref } else { fb };
+    let p = if pref.as_os_str().len() < paths::SUN_PATH_MAX {
+        pref
+    } else {
+        fb
+    };
     let s = UnixStream::connect(&p).ok()?;
     match sock::peer_uid(s.as_raw_fd()) {
         Ok(u) if u == uid() => Some(s),
         _ => {
-            log::warn("agent_peer_rejected", &format!("sock={}", log::field(&p.to_string_lossy())));
+            log::warn(
+                "agent_peer_rejected",
+                &format!("sock={}", log::field(&p.to_string_lossy())),
+            );
             None
         }
     }
@@ -323,7 +385,8 @@ pub const CLOSED_WITHOUT_REPLY: &str = "the agent closed the connection without 
 
 /// Sends one message to the agent and returns its `OK` reply.
 pub fn request(msg: &Message) -> Result<Message> {
-    let mut s = connect().ok_or_else(|| Error::new(ErrorKind::Unavailable, "no awake agent is running"))?;
+    let mut s =
+        connect().ok_or_else(|| Error::new(ErrorKind::Unavailable, "no awake agent is running"))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     s.write_all(msg.to_line().as_bytes())?;
     let mut line = String::new();
@@ -332,10 +395,18 @@ pub fn request(msg: &Message) -> Result<Message> {
         return Err(Error::new(ErrorKind::Unavailable, CLOSED_WITHOUT_REPLY));
     }
     if let Some(rest) = line.strip_prefix("ERR ") {
-        let (code, text) = rest.trim_end().split_once(' ').unwrap_or((rest.trim_end(), ""));
-        return Err(Error::new(ErrorKind::from_code(code), decode(text).unwrap_or_else(|| text.to_string())));
+        let (code, text) = rest
+            .trim_end()
+            .split_once(' ')
+            .unwrap_or((rest.trim_end(), ""));
+        return Err(Error::new(
+            ErrorKind::from_code(code),
+            decode(text).unwrap_or_else(|| text.to_string()),
+        ));
     }
-    Message::parse(&line).filter(|m| m.verb == "OK").ok_or_else(|| Error::internal(format!("bad agent reply: {line:?}")))
+    Message::parse(&line)
+        .filter(|m| m.verb == "OK")
+        .ok_or_else(|| Error::internal(format!("bad agent reply: {line:?}")))
 }
 
 /// Starts `awake agent --headless` if no agent answers, and waits up to 3 s for it.
@@ -357,7 +428,8 @@ pub fn ensure_running() -> Result<()> {
             Ok(())
         });
     }
-    cmd.spawn().map_err(|e| Error::internal(format!("cannot start the agent: {e}")))?;
+    cmd.spawn()
+        .map_err(|e| Error::internal(format!("cannot start the agent: {e}")))?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(3) {
         if is_running() {
@@ -365,11 +437,15 @@ pub fn ensure_running() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(Error::internal("the agent did not start within 3 s (see ~/Library/Logs/awake/awake.log)"))
+    Err(Error::internal(
+        "the agent did not start within 3 s (see ~/Library/Logs/awake/awake.log)",
+    ))
 }
 
 pub fn status() -> Option<Snapshot> {
-    request(&Message::new("STATUS")).ok().map(|m| Snapshot::from_message(&m))
+    request(&Message::new("STATUS"))
+        .ok()
+        .map(|m| Snapshot::from_message(&m))
 }
 
 #[cfg(test)]
@@ -395,7 +471,11 @@ mod tests {
 
     #[test]
     fn for_keeps_exact_seconds() {
-        let req = Request { end: EndRequest::For(60), lid: LidMode::NoSleep, ..Request::default() };
+        let req = Request {
+            end: EndRequest::For(60),
+            lid: LidMode::NoSleep,
+            ..Request::default()
+        };
         let m = request_to_message(&req, &MacPlatform::new());
         let back = message_to_request(&Message::parse(&m.to_line()).unwrap()).unwrap();
         assert_eq!(back.end, EndRequest::For(60));

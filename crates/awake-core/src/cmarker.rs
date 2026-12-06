@@ -40,7 +40,14 @@ mod tests {
     use super::*;
     #[test]
     fn roundtrip() {
-        let m = CMarker { lease: 9, boot: "U".into(), uid: 501, pid: 77, granted_wall: 123, deadline_mono: MonoNs(456) };
+        let m = CMarker {
+            lease: 9,
+            boot: "U".into(),
+            uid: 501,
+            pid: 77,
+            granted_wall: 123,
+            deadline_mono: MonoNs(456),
+        };
         assert_eq!(CMarker::parse(&m.format()), Some(m));
         assert_eq!(CMarker::parse("v1 lease=x"), None);
     }

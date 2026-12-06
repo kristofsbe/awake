@@ -11,7 +11,9 @@ use crate::types::Tri;
 /// - a malformed `SleepDisabled` line, or output without that header (pmset prints the
 ///   "Currently in use" section independently, so its presence proves nothing) ⇒ `Unknown`
 pub fn parse_sleep_disabled(output: &str) -> Tri {
-    let recognised = output.lines().any(|l| l.trim().starts_with("System-wide power settings"));
+    let recognised = output
+        .lines()
+        .any(|l| l.trim().starts_with("System-wide power settings"));
     let mut found = None;
     for line in output.lines() {
         let toks: Vec<&str> = line.split_whitespace().collect();
@@ -75,7 +77,8 @@ mod tests {
     use super::*;
 
     const ON: &str = "System-wide power settings:\n SleepDisabled\t\t1\nCurrently in use:\n standby              1\n sleep                0 (sleep prevented by powerd)\n";
-    const OFF: &str = "System-wide power settings:\n SleepDisabled\t\t0\nCurrently in use:\n sleep 1\n";
+    const OFF: &str =
+        "System-wide power settings:\n SleepDisabled\t\t0\nCurrently in use:\n sleep 1\n";
     const MISSING: &str = "System-wide power settings:\nCurrently in use:\n standby              1\n sleep                1\n";
 
     #[test]
@@ -85,11 +88,23 @@ mod tests {
         assert_eq!(parse_sleep_disabled(MISSING), Tri::No);
         assert_eq!(parse_sleep_disabled(""), Tri::Unknown);
         assert_eq!(parse_sleep_disabled("garbage\nmore garbage"), Tri::Unknown);
-        assert_eq!(parse_sleep_disabled("Currently in use:\n SleepDisabled yes\n"), Tri::Unknown);
-        assert_eq!(parse_sleep_disabled("Currently in use:\n SleepDisabled\t1\n SleepDisabled\t0\n"), Tri::Unknown);
-        assert_eq!(parse_sleep_disabled("System-wide power settings:\n SleepDisabledX\t1\n"), Tri::No);
+        assert_eq!(
+            parse_sleep_disabled("Currently in use:\n SleepDisabled yes\n"),
+            Tri::Unknown
+        );
+        assert_eq!(
+            parse_sleep_disabled("Currently in use:\n SleepDisabled\t1\n SleepDisabled\t0\n"),
+            Tri::Unknown
+        );
+        assert_eq!(
+            parse_sleep_disabled("System-wide power settings:\n SleepDisabledX\t1\n"),
+            Tri::No
+        );
         // Without the System-wide section the persisted value is unknown, not cleared.
-        assert_eq!(parse_sleep_disabled("Currently in use:\n sleep 1\n"), Tri::Unknown);
+        assert_eq!(
+            parse_sleep_disabled("Currently in use:\n sleep 1\n"),
+            Tri::Unknown
+        );
     }
 
     #[test]

@@ -15,7 +15,11 @@ pub struct SleepDetector {
 
 impl SleepDetector {
     pub fn new(mono: MonoNs, uptime: MonoNs) -> Self {
-        SleepDetector { base: mono.0.saturating_sub(uptime.0), total_slept_ns: 0, events: 0 }
+        SleepDetector {
+            base: mono.0.saturating_sub(uptime.0),
+            total_slept_ns: 0,
+            events: 0,
+        }
     }
 
     /// Returns `Some(slept_ns)` if the system slept since the previous call.

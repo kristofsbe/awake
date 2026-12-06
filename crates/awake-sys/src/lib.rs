@@ -78,11 +78,28 @@ unsafe extern "C" {
     pub fn CFBooleanGetTypeID() -> CFTypeID;
     pub fn CFBooleanGetValue(b: CFBooleanRef) -> Boolean;
     pub fn CFNumberGetTypeID() -> CFTypeID;
-    pub fn CFNumberGetValue(number: CFNumberRef, the_type: CFNumberType, value_ptr: *mut c_void) -> Boolean;
-    pub fn CFNumberCreate(alloc: CFAllocatorRef, the_type: CFNumberType, value_ptr: *const c_void) -> CFNumberRef;
+    pub fn CFNumberGetValue(
+        number: CFNumberRef,
+        the_type: CFNumberType,
+        value_ptr: *mut c_void,
+    ) -> Boolean;
+    pub fn CFNumberCreate(
+        alloc: CFAllocatorRef,
+        the_type: CFNumberType,
+        value_ptr: *const c_void,
+    ) -> CFNumberRef;
     pub fn CFStringGetTypeID() -> CFTypeID;
-    pub fn CFStringCreateWithCString(alloc: CFAllocatorRef, c_str: *const c_char, encoding: CFStringEncoding) -> CFStringRef;
-    pub fn CFStringGetCString(s: CFStringRef, buffer: *mut c_char, buffer_size: CFIndex, encoding: CFStringEncoding) -> Boolean;
+    pub fn CFStringCreateWithCString(
+        alloc: CFAllocatorRef,
+        c_str: *const c_char,
+        encoding: CFStringEncoding,
+    ) -> CFStringRef;
+    pub fn CFStringGetCString(
+        s: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: CFIndex,
+        encoding: CFStringEncoding,
+    ) -> Boolean;
     pub fn CFDictionaryGetTypeID() -> CFTypeID;
     pub fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
     pub fn CFDictionaryCreate(
@@ -105,8 +122,16 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn IOServiceMatching(name: *const c_char) -> CFMutableDictionaryRef;
     /// Consumes one reference to `matching`.
-    pub fn IOServiceGetMatchingService(main_port: mach_port_t, matching: CFDictionaryRef) -> io_service_t;
-    pub fn IOServiceOpen(service: io_service_t, owning_task: task_port_t, type_: u32, connect: *mut io_connect_t) -> kern_return_t;
+    pub fn IOServiceGetMatchingService(
+        main_port: mach_port_t,
+        matching: CFDictionaryRef,
+    ) -> io_service_t;
+    pub fn IOServiceOpen(
+        service: io_service_t,
+        owning_task: task_port_t,
+        type_: u32,
+        connect: *mut io_connect_t,
+    ) -> kern_return_t;
     pub fn IOServiceClose(connect: io_connect_t) -> kern_return_t;
     pub fn IOObjectRelease(object: io_object_t) -> kern_return_t;
     pub fn IOConnectCallScalarMethod(
@@ -124,14 +149,21 @@ unsafe extern "C" {
         options: IOOptionBits,
     ) -> CFTypeRef;
 
-    pub fn IOPMAssertionCreateWithProperties(properties: CFDictionaryRef, assertion_id: *mut IOPMAssertionID) -> IOReturn;
+    pub fn IOPMAssertionCreateWithProperties(
+        properties: CFDictionaryRef,
+        assertion_id: *mut IOPMAssertionID,
+    ) -> IOReturn;
     pub fn IOPMAssertionCreateWithName(
         assertion_type: CFStringRef,
         level: IOPMAssertionLevel,
         name: CFStringRef,
         assertion_id: *mut IOPMAssertionID,
     ) -> IOReturn;
-    pub fn IOPMAssertionSetProperty(id: IOPMAssertionID, property: CFStringRef, value: CFTypeRef) -> IOReturn;
+    pub fn IOPMAssertionSetProperty(
+        id: IOPMAssertionID,
+        property: CFStringRef,
+        value: CFTypeRef,
+    ) -> IOReturn;
     pub fn IOPMAssertionRelease(id: IOPMAssertionID) -> IOReturn;
 
     pub fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;

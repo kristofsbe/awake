@@ -54,14 +54,22 @@ pub enum OrphanAction {
 }
 
 /// `lock_free`: we obtained `flock(LOCK_EX|LOCK_NB)` on the marker.
-pub fn orphan_decision(marker_exists: bool, lock_free: bool, marker: Option<&BMarker>, boot_now: &str, mono_now: MonoNs) -> OrphanAction {
+pub fn orphan_decision(
+    marker_exists: bool,
+    lock_free: bool,
+    marker: Option<&BMarker>,
+    boot_now: &str,
+    mono_now: MonoNs,
+) -> OrphanAction {
     if !marker_exists {
         return OrphanAction::Nothing;
     }
     match (lock_free, marker) {
         (true, Some(m)) if m.boot == boot_now => OrphanAction::ClearAndUnlink,
         (true, _) => OrphanAction::UnlinkOnly,
-        (false, Some(m)) if m.boot == boot_now && mono_now.since(m.heartbeat) > HEARTBEAT_STALE_NS => {
+        (false, Some(m))
+            if m.boot == boot_now && mono_now.since(m.heartbeat) > HEARTBEAT_STALE_NS =>
+        {
             OrphanAction::ClearHung
         }
         (false, _) => OrphanAction::Nothing,
@@ -73,7 +81,13 @@ mod tests {
     use super::*;
 
     fn m(boot: &str, hb: u64) -> BMarker {
-        BMarker { pid: 42, boot: boot.into(), started: MonoNs::from_secs(1), heartbeat: MonoNs::from_secs(hb), generation: 7 }
+        BMarker {
+            pid: 42,
+            boot: boot.into(),
+            started: MonoNs::from_secs(1),
+            heartbeat: MonoNs::from_secs(hb),
+            generation: 7,
+        }
     }
 
     #[test]
@@ -101,11 +115,18 @@ mod tests {
             (false, 100, "X", Nothing),
         ];
         for (free, hb, boot, want) in cases {
-            assert_eq!(orphan_decision(true, free, Some(&m(boot, hb)), "B", now), want, "{free} {hb} {boot}");
+            assert_eq!(
+                orphan_decision(true, free, Some(&m(boot, hb)), "B", now),
+                want,
+                "{free} {hb} {boot}"
+            );
         }
         assert_eq!(orphan_decision(false, true, None, "B", now), Nothing);
         assert_eq!(orphan_decision(true, true, None, "B", now), UnlinkOnly);
-        assert_eq!(BMarker::parse("v1 pid=1 boot=B started=1 heartbeat=1 generation=1\n"), None);
+        assert_eq!(
+            BMarker::parse("v1 pid=1 boot=B started=1 heartbeat=1 generation=1\n"),
+            None
+        );
         assert_eq!(orphan_decision(true, false, None, "B", now), Nothing);
     }
 }

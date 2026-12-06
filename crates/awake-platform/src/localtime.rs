@@ -9,7 +9,11 @@ fn local_tm(unix: i64) -> Option<libc::tm> {
     // SAFETY: localtime_r writes into our tm.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() { None } else { Some(tm) }
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            None
+        } else {
+            Some(tm)
+        }
     }
 }
 

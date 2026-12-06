@@ -25,18 +25,27 @@ pub fn compiled_in() -> bool {
 pub fn user_watchdog_loaded() -> bool {
     // SAFETY: getuid never fails.
     let uid = unsafe { libc::getuid() };
-    awake_platform::exec::launchctl(&["print", &format!("gui/{uid}/{}", paths::LABEL_USER_WATCHDOG)])
-        .map(|o| o.success())
-        .unwrap_or(false)
+    awake_platform::exec::launchctl(&[
+        "print",
+        &format!("gui/{uid}/{}", paths::LABEL_USER_WATCHDOG),
+    ])
+    .map(|o| o.success())
+    .unwrap_or(false)
 }
 
 /// Why B cannot be used right now, if it cannot.
 pub fn unavailable_reason() -> Option<(i32, String)> {
     if !compiled_in() {
-        return Some((2, "B not validated on this macOS; use `--lid --no-sleep`".to_string()));
+        return Some((
+            2,
+            "B not validated on this macOS; use `--lid --no-sleep`".to_string(),
+        ));
     }
     if !user_watchdog_loaded() {
-        return Some((2, "the user watchdog LaunchAgent is not loaded; run `awake setup` first".to_string()));
+        return Some((
+            2,
+            "the user watchdog LaunchAgent is not loaded; run `awake setup` first".to_string(),
+        ));
     }
     None
 }
@@ -53,7 +62,8 @@ impl BOwner {
     /// done here is rolled back.
     pub fn arm(p: &dyn Platform) -> Result<BOwner> {
         let dir = paths::user_support_dir();
-        files::ensure_private_dir(&dir).map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
+        files::ensure_private_dir(&dir)
+            .map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
         let path = paths::b_owner_marker();
         let mut file = None;
         // `awake watchdog`, status and doctor take the lock for a few milliseconds when
@@ -111,7 +121,11 @@ impl BOwner {
         if let Some(c) = awake_platform::iokit::root_bool("AppleClamshellCausesSleep") {
             log::info("b_diag", &format!("AppleClamshellCausesSleep={c}"));
         }
-        Ok(BOwner { file, marker, last_heartbeat: hb })
+        Ok(BOwner {
+            file,
+            marker,
+            last_heartbeat: hb,
+        })
     }
 
     /// Every tick: re-assert unconditionally (idempotent).
@@ -136,7 +150,10 @@ impl BOwner {
         if let Err(e) = p.clamshell_bit_set(false) {
             // Keep the marker: once our lock is gone the watchdog sees an ownerless marker
             // from this boot and retries the clear (ClearAndUnlink).
-            log::error("b_clear_failed", &format!("{} marker=kept", log::field(&e.msg)));
+            log::error(
+                "b_clear_failed",
+                &format!("{} marker=kept", log::field(&e.msg)),
+            );
             files::unlock(&self.file);
             return;
         }
@@ -146,7 +163,10 @@ impl BOwner {
             let _ = std::fs::remove_file(&path);
         }
         files::unlock(&self.file);
-        log::info("b_released", &format!("generation={}", self.marker.generation));
+        log::info(
+            "b_released",
+            &format!("generation={}", self.marker.generation),
+        );
     }
 }
 
@@ -177,7 +197,14 @@ pub fn recover_orphans(p: &dyn Platform) -> OrphanAction {
             if r.is_ok() {
                 let _ = std::fs::remove_file(&path);
             }
-            log::warn("b_orphan_cleared", &format!("pid={} ok={}", marker.as_ref().map(|m| m.pid).unwrap_or(0), r.is_ok()));
+            log::warn(
+                "b_orphan_cleared",
+                &format!(
+                    "pid={} ok={}",
+                    marker.as_ref().map(|m| m.pid).unwrap_or(0),
+                    r.is_ok()
+                ),
+            );
         }
         OrphanAction::UnlinkOnly => {
             let _ = std::fs::remove_file(&path);
@@ -185,7 +212,14 @@ pub fn recover_orphans(p: &dyn Platform) -> OrphanAction {
         }
         OrphanAction::ClearHung => {
             let r = p.clamshell_bit_set(false);
-            log::warn("b_hung_owner_cleared", &format!("pid={} ok={}", marker.as_ref().map(|m| m.pid).unwrap_or(0), r.is_ok()));
+            log::warn(
+                "b_hung_owner_cleared",
+                &format!(
+                    "pid={} ok={}",
+                    marker.as_ref().map(|m| m.pid).unwrap_or(0),
+                    r.is_ok()
+                ),
+            );
         }
     }
     if lock_free {

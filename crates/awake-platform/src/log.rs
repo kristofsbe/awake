@@ -20,7 +20,11 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 /// Initialises the process logger. `mode` is the file mode on creation.
 pub fn init(path: PathBuf, mode: u32, echo_stderr: bool) {
     let file = files::open_nofollow(&path, true, true, false, mode).ok();
-    let _ = LOGGER.set(Logger { path, file: Mutex::new(file), echo_stderr });
+    let _ = LOGGER.set(Logger {
+        path,
+        file: Mutex::new(file),
+        echo_stderr,
+    });
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -29,9 +33,17 @@ pub fn path() -> Option<PathBuf> {
 
 pub fn log(level: &str, event: &str, fields: &str) {
     let line = if fields.is_empty() {
-        format!("{} {} {level} {event}\n", crate::localtime::rfc3339_now(), std::process::id())
+        format!(
+            "{} {} {level} {event}\n",
+            crate::localtime::rfc3339_now(),
+            std::process::id()
+        )
     } else {
-        format!("{} {} {level} {event} {fields}\n", crate::localtime::rfc3339_now(), std::process::id())
+        format!(
+            "{} {} {level} {event} {fields}\n",
+            crate::localtime::rfc3339_now(),
+            std::process::id()
+        )
     };
     let Some(l) = LOGGER.get() else { return };
     if l.echo_stderr {
@@ -39,7 +51,10 @@ pub fn log(level: &str, event: &str, fields: &str) {
     }
     let Ok(mut guard) = l.file.lock() else { return };
     if let Some(f) = guard.as_mut() {
-        if f.metadata().map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
+        if f.metadata()
+            .map(|m| m.len() > MAX_LOG_BYTES)
+            .unwrap_or(false)
+        {
             let _ = f.set_len(0);
         }
         // Opened without O_APPEND so set_len works predictably; seek to end each time.

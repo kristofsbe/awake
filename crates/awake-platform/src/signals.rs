@@ -33,17 +33,21 @@ pub fn ignore_sigpipe() {
 
 /// Spawns a thread that calls `f(sig)` for each handled signal. The signals must already
 /// be blocked (see [`block_handled`]).
-pub fn spawn_waiter(f: impl Fn(i32) + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new().name("signals".into()).spawn(move || {
-        let s = set_of(&HANDLED);
-        loop {
-            let mut sig: libc::c_int = 0;
-            // SAFETY: waiting on a valid blocked set.
-            if unsafe { libc::sigwait(&s, &mut sig) } == 0 {
-                f(sig);
+pub fn spawn_waiter(
+    f: impl Fn(i32) + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            let s = set_of(&HANDLED);
+            loop {
+                let mut sig: libc::c_int = 0;
+                // SAFETY: waiting on a valid blocked set.
+                if unsafe { libc::sigwait(&s, &mut sig) } == 0 {
+                    f(sig);
+                }
             }
-        }
-    })
+        })
 }
 
 pub fn name(sig: i32) -> &'static str {

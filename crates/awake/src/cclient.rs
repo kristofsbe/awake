@@ -36,9 +36,12 @@ fn daemon_sock() -> String {
 }
 
 fn unreachable_hint(e: &std::io::Error) -> Error {
-    let installed = std::path::Path::new(paths::DAEMON_PLIST).exists() || daemon_sock() != paths::DAEMON_SOCK;
+    let installed =
+        std::path::Path::new(paths::DAEMON_PLIST).exists() || daemon_sock() != paths::DAEMON_SOCK;
     if installed {
-        Error::daemon(format!("awaked is installed but unreachable ({e}); try `awake doctor`"))
+        Error::daemon(format!(
+            "awaked is installed but unreachable ({e}); try `awake doctor`"
+        ))
     } else {
         Error::daemon("awaked is not installed; lid --no-sleep needs it: sudo awake daemon install")
     }
@@ -48,7 +51,9 @@ impl Conn {
     pub fn connect() -> Result<Conn> {
         let stream = UnixStream::connect(daemon_sock()).map_err(|e| unreachable_hint(&e))?;
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let reader = stream.try_clone().map_err(|e| Error::daemon(e.to_string()))?;
+        let reader = stream
+            .try_clone()
+            .map_err(|e| Error::daemon(e.to_string()))?;
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("awaked-reader".into())
@@ -73,7 +78,11 @@ impl Conn {
                 }
             })
             .map_err(|e| Error::internal(e.to_string()))?;
-        let mut c = Conn { stream, rx, revoked: None };
+        let mut c = Conn {
+            stream,
+            rx,
+            revoked: None,
+        };
         match c.request(&Request::Hello(PROTO_VERSION)) {
             Ok(_) => Ok(c),
             Err(e) if e.kind == awake_core::ErrorKind::Daemon => Err(Error::daemon(format!(
@@ -96,7 +105,10 @@ impl Conn {
             match self.rx.recv_timeout(REPLY_TIMEOUT) {
                 Ok(Incoming::Line(ServerLine::Ok(rest))) => return Ok(rest),
                 Ok(Incoming::Line(ServerLine::Err { code, text })) => {
-                    return Err(Error::new(code.kind(), format!("awaked: {} ({})", text, code.as_str())));
+                    return Err(Error::new(
+                        code.kind(),
+                        format!("awaked: {} ({})", text, code.as_str()),
+                    ));
                 }
                 Ok(Incoming::Line(ServerLine::Event { kind, rest })) => {
                     if kind == "revoked" {
@@ -105,7 +117,10 @@ impl Conn {
                     }
                 }
                 Ok(Incoming::Closed) => {
-                    let r = self.revoked.clone().unwrap_or_else(|| "connection closed".into());
+                    let r = self
+                        .revoked
+                        .clone()
+                        .unwrap_or_else(|| "connection closed".into());
                     self.revoked = Some(r.clone());
                     return Err(Error::daemon(format!("awaked closed the connection: {r}")));
                 }
@@ -116,7 +131,9 @@ impl Conn {
                     self.revoked = Some("reply timeout".into());
                     return Err(Error::daemon("awaked did not reply in time"));
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err(Error::daemon("awaked connection lost")),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::daemon("awaked connection lost"));
+                }
             }
         }
     }
@@ -156,19 +173,30 @@ pub struct CLease {
 impl CLease {
     pub fn grant(total_secs: u64, min_battery: Option<u8>) -> Result<CLease> {
         let mut conn = Conn::connect()?;
-        let rest = conn.request(&Request::Grant { total_secs, min_battery })?;
+        let rest = conn.request(&Request::Grant {
+            total_secs,
+            min_battery,
+        })?;
         let lease: u64 = rest
             .split_whitespace()
             .next()
             .and_then(|t| t.parse().ok())
             .ok_or_else(|| Error::daemon(format!("awaked: bad GRANT reply '{rest}'")))?;
         log::info("c_granted", &format!("lease={lease} secs={total_secs}"));
-        Ok(CLease { conn, lease, floor: min_battery })
+        Ok(CLease {
+            conn,
+            lease,
+            floor: min_battery,
+        })
     }
 
     /// Changes the lease without touching `SleepDisabled`.
     pub fn modify(&mut self, total_secs: u64, min_battery: Option<u8>) -> Result<()> {
-        self.conn.request(&Request::Modify { lease: self.lease, total_secs, min_battery })?;
+        self.conn.request(&Request::Modify {
+            lease: self.lease,
+            total_secs,
+            min_battery,
+        })?;
         self.floor = min_battery;
         Ok(())
     }
@@ -186,9 +214,15 @@ impl CLease {
     /// is closed (final release, or replacement by a session that cannot hold the lid).
     pub fn release(mut self, sleep: bool) {
         if self.conn.revoked.is_none() {
-            let _ = self.conn.request(&Request::Release { lease: self.lease, sleep });
+            let _ = self.conn.request(&Request::Release {
+                lease: self.lease,
+                sleep,
+            });
         }
-        log::info("c_released", &format!("lease={} sleep={}", self.lease, sleep as u8));
+        log::info(
+            "c_released",
+            &format!("lease={} sleep={}", self.lease, sleep as u8),
+        );
     }
 }
 

@@ -19,7 +19,9 @@ fn root_domain() -> Result<sys::io_service_t> {
     let svc = unsafe {
         let matching = sys::IOServiceMatching(c"IOPMrootDomain".as_ptr());
         if matching.is_null() {
-            return Err(Error::unavailable("IOServiceMatching(IOPMrootDomain) failed"));
+            return Err(Error::unavailable(
+                "IOServiceMatching(IOPMrootDomain) failed",
+            ));
         }
         sys::IOServiceGetMatchingService(sys::kIOMainPortDefault, matching as sys::CFDictionaryRef)
     };
@@ -34,7 +36,9 @@ fn root_property(key: &str) -> Option<CfOwned> {
     let svc = root_domain().ok()?;
     let k = cf::cfstr(key);
     // SAFETY: valid registry entry and key; result is +1 or null.
-    CfOwned::new(unsafe { sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0) })
+    CfOwned::new(unsafe {
+        sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0)
+    })
 }
 
 /// A CFBoolean root-domain property, distinguishing a lookup failure (`Err`) and a
@@ -43,13 +47,17 @@ pub fn root_bool_checked(key: &str) -> Result<Option<bool>> {
     let svc = root_domain()?;
     let k = cf::cfstr(key);
     // SAFETY: valid registry entry and key; result is +1 or null.
-    let Some(p) = CfOwned::new(unsafe { sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0) }) else {
+    let Some(p) = CfOwned::new(unsafe {
+        sys::IORegistryEntryCreateCFProperty(svc, k.as_ptr(), sys::kCFAllocatorDefault, 0)
+    }) else {
         return Ok(None);
     };
     // SAFETY: p is an owned, live CF object.
     match unsafe { cf::to_bool(p.as_ptr()) } {
         Some(b) => Ok(Some(b)),
-        None => Err(Error::internal(format!("IOPMrootDomain {key} is not a boolean"))),
+        None => Err(Error::internal(format!(
+            "IOPMrootDomain {key} is not a boolean"
+        ))),
     }
 }
 
@@ -72,7 +80,14 @@ pub fn clamshell_call(disable_sleep: bool) -> Result<sys::kern_return_t> {
     let v: u64 = disable_sleep as u64;
     // SAFETY: one scalar input, no outputs.
     let kr = unsafe {
-        sys::IOConnectCallScalarMethod(conn, sys::kPMSetClamshellSleepState, &v, 1, std::ptr::null_mut(), std::ptr::null_mut())
+        sys::IOConnectCallScalarMethod(
+            conn,
+            sys::kPMSetClamshellSleepState,
+            &v,
+            1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
     };
     // SAFETY: closing the connection we opened.
     unsafe { sys::IOServiceClose(conn) };
@@ -96,7 +111,10 @@ pub fn assertion_create(kind: AssertKind, name: &str, timeout_s: u32) -> Result<
     // SAFETY: valid properties dictionary and out pointer.
     let r = unsafe { sys::IOPMAssertionCreateWithProperties(props.as_ptr(), &mut id) };
     if r != sys::kIOReturnSuccess {
-        return Err(Error::unavailable(format!("IOPMAssertionCreateWithProperties failed: 0x{:08x}", r as u32)));
+        return Err(Error::unavailable(format!(
+            "IOPMAssertionCreateWithProperties failed: 0x{:08x}",
+            r as u32
+        )));
     }
     Ok(AssertionId(id))
 }
@@ -109,7 +127,10 @@ pub fn assertion_renew(id: AssertionId, timeout_s: u32) -> Result<()> {
     // SAFETY: valid key and value.
     let r = unsafe { sys::IOPMAssertionSetProperty(id.0, key.as_ptr(), v.as_ptr()) };
     if r != sys::kIOReturnSuccess {
-        return Err(Error::internal(format!("IOPMAssertionSetProperty failed: 0x{:08x}", r as u32)));
+        return Err(Error::internal(format!(
+            "IOPMAssertionSetProperty failed: 0x{:08x}",
+            r as u32
+        )));
     }
     Ok(())
 }
@@ -118,7 +139,10 @@ pub fn assertion_release(id: AssertionId) -> Result<()> {
     // SAFETY: releasing an assertion id we created (stale ids just return an error).
     let r = unsafe { sys::IOPMAssertionRelease(id.0) };
     if r != sys::kIOReturnSuccess {
-        return Err(Error::internal(format!("IOPMAssertionRelease failed: 0x{:08x}", r as u32)));
+        return Err(Error::internal(format!(
+            "IOPMAssertionRelease failed: 0x{:08x}",
+            r as u32
+        )));
     }
     Ok(())
 }

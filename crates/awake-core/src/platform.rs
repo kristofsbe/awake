@@ -14,7 +14,12 @@ pub trait Platform: Send + Sync {
     fn wall_now(&self) -> SystemTime;
     /// Next occurrence of local `h:m` strictly after `after`; DST-safe via `mktime`.
     fn resolve_local_hm(&self, h: u8, m: u8, after: SystemTime) -> Result<SystemTime>;
-    fn assertion_acquire(&self, kind: AssertKind, reason: &str, timeout_s: u32) -> Result<AssertionId>;
+    fn assertion_acquire(
+        &self,
+        kind: AssertKind,
+        reason: &str,
+        timeout_s: u32,
+    ) -> Result<AssertionId>;
     fn assertion_renew(&self, id: AssertionId, timeout_s: u32) -> Result<()>;
     fn assertion_release(&self, id: AssertionId) -> Result<()>;
     /// B: `Ok` iff `kern_return == KERN_SUCCESS`.
@@ -42,7 +47,9 @@ pub trait Platform: Send + Sync {
 
 /// Seconds since the Unix epoch (0 for times before it).
 pub fn unix_secs(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub fn from_unix_secs(s: u64) -> SystemTime {

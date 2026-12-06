@@ -38,7 +38,11 @@ impl Fake {
             next_id: 1,
             renews: 0,
             min_after_release: None,
-            power: PowerInfo { source: PowerSource::Battery, battery_pct: Some(80), sampled_at: MonoNs(0) },
+            power: PowerInfo {
+                source: PowerSource::Battery,
+                battery_pct: Some(80),
+                sampled_at: MonoNs(0),
+            },
             thermal: Thermal::Nominal,
             alive: vec![],
             display_off_calls: 0,
@@ -83,7 +87,12 @@ impl Platform for Fake {
         }
         Ok(from_unix_secs(t))
     }
-    fn assertion_acquire(&self, kind: AssertKind, _reason: &str, timeout_s: u32) -> Result<AssertionId> {
+    fn assertion_acquire(
+        &self,
+        kind: AssertKind,
+        _reason: &str,
+        timeout_s: u32,
+    ) -> Result<AssertionId> {
         assert_eq!(timeout_s, engine::ASSERTION_TIMEOUT_S);
         self.with(|s| {
             let id = s.next_id;
@@ -95,7 +104,11 @@ impl Platform for Fake {
     fn assertion_renew(&self, id: AssertionId, _timeout_s: u32) -> Result<()> {
         self.with(|s| {
             s.renews += 1;
-            if s.assertions.iter().any(|a| a.0 == id.0) { Ok(()) } else { Err(Error::internal("gone")) }
+            if s.assertions.iter().any(|a| a.0 == id.0) {
+                Ok(())
+            } else {
+                Err(Error::internal("gone"))
+            }
         })
     }
     fn assertion_release(&self, id: AssertionId) -> Result<()> {
@@ -132,7 +145,10 @@ impl Platform for Fake {
         Ok(())
     }
     fn power(&self) -> Result<PowerInfo> {
-        Ok(self.with(|s| PowerInfo { sampled_at: s.mono, ..s.power }))
+        Ok(self.with(|s| PowerInfo {
+            sampled_at: s.mono,
+            ..s.power
+        }))
     }
     fn thermal(&self) -> Thermal {
         self.with(|s| s.thermal)
@@ -162,7 +178,10 @@ fn tick(h: &EngineHandle) {
 }
 
 fn req(end: EndRequest) -> Request {
-    Request { end, ..Request::default() }
+    Request {
+        end,
+        ..Request::default()
+    }
 }
 
 const FG: Mode = Mode::Foreground { quiet: true };
@@ -210,7 +229,10 @@ fn a_only_replacement_is_gapless() {
     p.with(|s| {
         assert_eq!(s.assertions.len(), 2, "system + display");
         assert!(!s.assertions.iter().any(|a| a.0 == first), "old released");
-        assert!(s.min_after_release.unwrap() >= 1, "never dropped to zero during replacement");
+        assert!(
+            s.min_after_release.unwrap() >= 1,
+            "never dropped to zero during replacement"
+        );
     });
     h.stop();
     assert_eq!(p.count(), 0);
@@ -236,7 +258,10 @@ fn dead_pid_refused_and_target_exit_ends() {
     assert_eq!(e.kind, ErrorKind::Usage);
     assert_eq!(p.count(), 0);
     // A real short-lived child exercises the kqueue NOTE_EXIT watcher.
-    let mut child = std::process::Command::new("/bin/sleep").arg("0.3").spawn().unwrap();
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("0.3")
+        .spawn()
+        .unwrap();
     let pid = child.id() as i32;
     p.with(|s| s.alive.push(pid));
     h.start(req(EndRequest::Pid(pid))).unwrap();
@@ -313,18 +338,37 @@ fn reapplied_request_never_extends_the_session() {
     use awake_core::MonoNs;
     let now = MonoNs::from_secs(10_000);
     // `awake start -w PID --max 10m`, 9 minutes in: 60 s left, and it stays 60 s.
-    let orig = Request { end: EndRequest::Pid(42), max_secs: Some(600), ..Request::default() };
+    let orig = Request {
+        end: EndRequest::Pid(42),
+        max_secs: Some(600),
+        ..Request::default()
+    };
     let r = crate::engine::current_request(&orig, Some(now.plus_secs(60)), now, 1_000_000);
     assert_eq!(r.end, EndRequest::Pid(42));
     assert_eq!(r.deadline, Some(EndRequest::For(60)));
     // `-t 2h` with 30 min left (and a fraction): rounded down.
-    let orig = Request { end: EndRequest::For(7200), ..Request::default() };
+    let orig = Request {
+        end: EndRequest::For(7200),
+        ..Request::default()
+    };
     let r = crate::engine::current_request(&orig, Some(now.plus_ms(1_800_900)), now, 1_000_000);
     assert_eq!(r.end, EndRequest::For(1800));
     // An `Until` keeps its wording, re-anchored on the time left.
-    let orig = Request { end: EndRequest::Until { wall_unix: 5, desc: "until stopped (daemon cap 12h)".into() }, ..Request::default() };
+    let orig = Request {
+        end: EndRequest::Until {
+            wall_unix: 5,
+            desc: "until stopped (daemon cap 12h)".into(),
+        },
+        ..Request::default()
+    };
     let r = crate::engine::current_request(&orig, Some(now.plus_secs(100)), now, 1_000_000);
-    assert_eq!(r.end, EndRequest::Until { wall_unix: 1_000_100, desc: "until stopped (daemon cap 12h)".into() });
+    assert_eq!(
+        r.end,
+        EndRequest::Until {
+            wall_unix: 1_000_100,
+            desc: "until stopped (daemon cap 12h)".into()
+        }
+    );
     // No deadline: unchanged.
     let orig = Request::default();
     assert_eq!(crate::engine::current_request(&orig, None, now, 1), orig);

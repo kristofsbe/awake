@@ -16,8 +16,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem,
-    NSStatusBar, NSStatusItem,
+    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
+    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
 };
 use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString, NSTimer};
 use std::cell::{Cell, RefCell};
@@ -30,14 +30,24 @@ const C_UNTIL_STOPPED_DEFAULT_SECS: u64 = 12 * 3600;
 const C_UNTIL_STOPPED_DESC: &str = "until stopped";
 
 fn c_until_stopped_secs() -> u64 {
-    let conf = std::fs::read_to_string(paths::DAEMON_CONF).ok().and_then(|t| awake_core::conf::DaemonConf::parse(&t).ok());
-    conf.map_or(C_UNTIL_STOPPED_DEFAULT_SECS, |c| c.max_session_secs().min(C_UNTIL_STOPPED_DEFAULT_SECS))
+    let conf = std::fs::read_to_string(paths::DAEMON_CONF)
+        .ok()
+        .and_then(|t| awake_core::conf::DaemonConf::parse(&t).ok());
+    conf.map_or(C_UNTIL_STOPPED_DEFAULT_SECS, |c| {
+        c.max_session_secs().min(C_UNTIL_STOPPED_DEFAULT_SECS)
+    })
 }
 
 fn c_until_stopped() -> EndRequest {
     let secs = c_until_stopped_secs();
     let wall = awake_core::platform::unix_secs(std::time::SystemTime::now()) + secs;
-    EndRequest::Until { wall_unix: wall, desc: format!("{C_UNTIL_STOPPED_DESC} (daemon cap {})", format_duration(secs)) }
+    EndRequest::Until {
+        wall_unix: wall,
+        desc: format!(
+            "{C_UNTIL_STOPPED_DESC} (daemon cap {})",
+            format_duration(secs)
+        ),
+    }
 }
 
 const DURATIONS: [(&str, u64); 6] = [
@@ -192,7 +202,11 @@ impl MenuTarget {
         };
         let req = Request {
             end,
-            display: if s.keep_display_on.get() { DisplayPolicy::KeepOn } else { DisplayPolicy::MaySleep },
+            display: if s.keep_display_on.get() {
+                DisplayPolicy::KeepOn
+            } else {
+                DisplayPolicy::MaySleep
+            },
             lid,
             ..Request::default()
         };
@@ -225,7 +239,12 @@ impl MenuTarget {
             && let Some(orig) = snap.request.as_ref()
         {
             let wall = awake_core::platform::unix_secs(std::time::SystemTime::now());
-            let mut req = crate::engine::current_request(orig, snap.request_deadline, awake_platform::clock::mono_now(), wall);
+            let mut req = crate::engine::current_request(
+                orig,
+                snap.request_deadline,
+                awake_platform::clock::mono_now(),
+                wall,
+            );
             let lid = self.lid_mode();
             let c_pseudo = matches!(&req.end, EndRequest::Until { desc, .. } if desc.starts_with(C_UNTIL_STOPPED_DESC));
             if lid == LidMode::NoSleep && req.end == EndRequest::Indefinite {
@@ -234,7 +253,11 @@ impl MenuTarget {
                 req.end = EndRequest::Indefinite;
             }
             req.lid = lid;
-            req.display = if self.ivars().keep_display_on.get() { DisplayPolicy::KeepOn } else { DisplayPolicy::MaySleep };
+            req.display = if self.ivars().keep_display_on.get() {
+                DisplayPolicy::KeepOn
+            } else {
+                DisplayPolicy::MaySleep
+            };
             self.submit(req);
         }
         self.refresh();
@@ -244,7 +267,9 @@ impl MenuTarget {
         let snap = self.ivars().h.snapshot();
         let err = {
             let mut g = self.ivars().last_error.lock().unwrap();
-            if g.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(15)) {
+            if g.as_ref()
+                .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(15))
+            {
                 *g = None;
             }
             g.as_ref().map(|(m, _)| m.clone())
@@ -282,9 +307,21 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
-fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>, target: &MenuTarget) -> Retained<NSMenuItem> {
+fn item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    target: &MenuTarget,
+) -> Retained<NSMenuItem> {
     // SAFETY: plain initializer; `action` is a selector MenuTarget implements.
-    let it = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &ns(title), action, &ns("")) };
+    let it = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &ns(title),
+            action,
+            &ns(""),
+        )
+    };
     if action.is_some() {
         // SAFETY: the target is retained for the life of the process (leaked below).
         unsafe { it.setTarget(Some(target)) };
@@ -295,7 +332,11 @@ fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>, target: &MenuTa
 }
 
 fn set_checked(it: &NSMenuItem, on: bool) {
-    it.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    it.setState(if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
 }
 
 fn yn(v: Option<bool>) -> &'static str {
@@ -311,7 +352,8 @@ impl Ui {
         let bar = NSStatusBar::systemStatusBar();
         // NSVariableStatusItemLength = -1 (sent directly to avoid the CGFloat feature).
         // SAFETY: statusItemWithLength: takes a CGFloat (f64 on arm64) and returns +0.
-        let status_item: Retained<NSStatusItem> = unsafe { msg_send![&bar, statusItemWithLength: -1.0f64] };
+        let status_item: Retained<NSStatusItem> =
+            unsafe { msg_send![&bar, statusItemWithLength: -1.0f64] };
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
 
@@ -331,14 +373,34 @@ impl Ui {
         keep.setSubmenu(Some(&sub));
         menu.addItem(&keep);
 
-        menu.addItem(&item(mtm, "Turn display off now", Some(sel!(awDisplayOff:)), target));
-        let display_on = item(mtm, "Keep display on", Some(sel!(awToggleDisplayOn:)), target);
+        menu.addItem(&item(
+            mtm,
+            "Turn display off now",
+            Some(sel!(awDisplayOff:)),
+            target,
+        ));
+        let display_on = item(
+            mtm,
+            "Keep display on",
+            Some(sel!(awToggleDisplayOn:)),
+            target,
+        );
         menu.addItem(&display_on);
         let lid_b = item(mtm, "Lid-closed mode", Some(sel!(awToggleLidB:)), target);
         menu.addItem(&lid_b);
-        let lid_c = item(mtm, "Lid-closed: block all sleep (needs awaked)", Some(sel!(awToggleLidC:)), target);
+        let lid_c = item(
+            mtm,
+            "Lid-closed: block all sleep (needs awaked)",
+            Some(sel!(awToggleLidC:)),
+            target,
+        );
         menu.addItem(&lid_c);
-        let unreliable = item(mtm, "Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked).", None, target);
+        let unreliable = item(
+            mtm,
+            "Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked).",
+            None,
+            target,
+        );
         unreliable.setHidden(true);
         menu.addItem(&unreliable);
         let stop = item(mtm, "Stop", Some(sel!(awStop:)), target);
@@ -384,7 +446,10 @@ impl Ui {
         }
         *self.symbol.borrow_mut() = name.to_string();
         if let Some(button) = self.item.button(self.mtm) {
-            match NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), Some(&ns("awake"))) {
+            match NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &ns(name),
+                Some(&ns("awake")),
+            ) {
                 Some(img) => {
                     img.setTemplate(true);
                     button.setImage(Some(&img));
@@ -419,7 +484,8 @@ impl Ui {
 
         // Icon.
         let lid_active = s.active && s.lid != "off";
-        let warn = s.warning.is_some() || err.is_some() || (s.active && s.lid == "b" && s.lid_unreliable);
+        let warn =
+            s.warning.is_some() || err.is_some() || (s.active && s.lid == "b" && s.lid_unreliable);
         let sym = if warn {
             "exclamationmark.triangle"
         } else if lid_active {
@@ -443,13 +509,19 @@ impl Ui {
 
         let b_compiled = crate::bowner::compiled_in();
         self.lid_b.setHidden(!b_compiled);
-        self.lid_b.setEnabled(b_compiled && (s.b_unavailable.is_none() || st.lid_b.get()));
+        self.lid_b
+            .setEnabled(b_compiled && (s.b_unavailable.is_none() || st.lid_b.get()));
         if let Some(r) = &s.b_unavailable {
             self.lid_b.setToolTip(Some(&ns(r)));
         }
         self.lid_c.setEnabled(s.daemon_installed || st.lid_c.get());
-        self.lid_c.setToolTip(Some(&ns(if s.daemon_installed { "mechanism C via awaked" } else { "install with: sudo awake daemon install" })));
-        self.unreliable.setHidden(!(s.lid_unreliable || (b_compiled && s.b_unavailable.is_some())));
+        self.lid_c.setToolTip(Some(&ns(if s.daemon_installed {
+            "mechanism C via awaked"
+        } else {
+            "install with: sudo awake daemon install"
+        })));
+        self.unreliable
+            .setHidden(!(s.lid_unreliable || (b_compiled && s.b_unavailable.is_some())));
         self.stop.setEnabled(s.active);
         set_checked(&self.login, setup::login_item_installed());
 
@@ -469,7 +541,10 @@ impl Ui {
             power,
             format!("Thermal: {}", s.thermal),
             format!("Lid: {lid} · Desktop mode: {}", yn(s.desktop_mode)),
-            format!("B asserted by awake: {}", if s.b_asserted { "yes" } else { "no" }),
+            format!(
+                "B asserted by awake: {}",
+                if s.b_asserted { "yes" } else { "no" }
+            ),
             format!(
                 "SleepDisabled: {} (persisted {})",
                 match s.sleep_disabled_live {
@@ -482,7 +557,14 @@ impl Ui {
             format!("Unexpected sleeps this session: {}", s.unexpected_sleeps),
             match s.cooldown_secs {
                 Some(c) => format!("Thermal cooldown: {} left", format_duration(c)),
-                None => format!("Mechanism: {}", if s.active { s.mechanism.as_str() } else { "none" }),
+                None => format!(
+                    "Mechanism: {}",
+                    if s.active {
+                        s.mechanism.as_str()
+                    } else {
+                        "none"
+                    }
+                ),
             },
         ];
         for (it, t) in self.details.iter().zip(texts.iter()) {
@@ -494,8 +576,14 @@ impl Ui {
         // variant that allows idle sleep. See ADR-0003.
         let mut act = self.activity.borrow_mut();
         if s.active && act.is_none() {
-            let opts = NSActivityOptions(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep.0 | NSActivityOptions::LatencyCritical.0);
-            *act = Some(NSProcessInfo::processInfo().beginActivityWithOptions_reason(opts, &ns("awake session active")));
+            let opts = NSActivityOptions(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep.0
+                    | NSActivityOptions::LatencyCritical.0,
+            );
+            *act = Some(
+                NSProcessInfo::processInfo()
+                    .beginActivityWithOptions_reason(opts, &ns("awake session active")),
+            );
         } else if !s.active
             && let Some(a) = act.take()
         {
@@ -507,7 +595,9 @@ impl Ui {
 
 pub fn run() -> i32 {
     signals::block_handled();
-    let launched_by_launchd = std::env::var("XPC_SERVICE_NAME").map(|v| v == paths::LABEL_MENUBAR).unwrap_or(false);
+    let launched_by_launchd = std::env::var("XPC_SERVICE_NAME")
+        .map(|v| v == paths::LABEL_MENUBAR)
+        .unwrap_or(false);
     let guard = match agent::acquire() {
         Ok(g) => g,
         Err(e) => {
@@ -515,7 +605,11 @@ pub fn run() -> i32 {
             log::warn("menubar_refused", &log::field(&e.msg));
             // A login-item launch must exit 0 so KeepAlive{SuccessfulExit=false} does not
             // relaunch it in a loop.
-            return if launched_by_launchd { 0 } else { e.exit_code() };
+            return if launched_by_launchd {
+                0
+            } else {
+                e.exit_code()
+            };
         }
     };
     let Some(mtm) = MainThreadMarker::new() else {
@@ -541,7 +635,15 @@ pub fn run() -> i32 {
     MENU.with(|m| *m.borrow_mut() = Some(ui));
     target.refresh();
     // SAFETY: valid target and selector; the timer is retained by the run loop.
-    let _timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(1.0, &target, sel!(awTick:), None, true) };
+    let _timer = unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            1.0,
+            &target,
+            sel!(awTick:),
+            None,
+            true,
+        )
+    };
     // Debug builds only: open the menu once at startup (screenshots / manual checks).
     #[cfg(debug_assertions)]
     if std::env::var("AWAKE_DEBUG_OPEN_MENU").is_ok() {

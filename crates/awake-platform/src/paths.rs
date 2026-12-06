@@ -29,14 +29,26 @@ pub fn home() -> PathBuf {
         let mut pw: libc::passwd = std::mem::zeroed();
         let mut buf = vec![0 as libc::c_char; 4096];
         let mut out: *mut libc::passwd = std::ptr::null_mut();
-        if libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) == 0
+        if libc::getpwuid_r(
+            libc::getuid(),
+            &mut pw,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut out,
+        ) == 0
             && !out.is_null()
             && !pw.pw_dir.is_null()
         {
-            return PathBuf::from(std::ffi::CStr::from_ptr(pw.pw_dir).to_string_lossy().into_owned());
+            return PathBuf::from(
+                std::ffi::CStr::from_ptr(pw.pw_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 pub fn user_support_dir() -> PathBuf {
@@ -78,5 +90,8 @@ pub const SUN_PATH_MAX: usize = 104;
 pub fn agent_socket_candidates() -> (PathBuf, PathBuf) {
     // SAFETY: getuid never fails.
     let uid = unsafe { awake_sys::libc::getuid() };
-    (user_support_dir().join("agent.sock"), PathBuf::from(format!("/tmp/awake-{uid}/agent.sock")))
+    (
+        user_support_dir().join("agent.sock"),
+        PathBuf::from(format!("/tmp/awake-{uid}/agent.sock")),
+    )
 }

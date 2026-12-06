@@ -3,8 +3,8 @@
 //! (launchd kills its process group; the fresh instance recovers). Only if the job is not
 //! loaded at all does the watchdog run the disable path itself.
 
-use crate::realio;
 use crate::dpaths;
+use crate::realio;
 use awake_platform::{exec, log, paths};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 fn daemon_answers() -> bool {
     let start = Instant::now();
-    let Ok(mut s) = UnixStream::connect(dpaths::sock()) else { return false };
+    let Ok(mut s) = UnixStream::connect(dpaths::sock()) else {
+        return false;
+    };
     let left = Duration::from_secs(3).saturating_sub(start.elapsed());
     let _ = s.set_read_timeout(Some(left.max(Duration::from_millis(100))));
     let _ = s.set_write_timeout(Some(left.max(Duration::from_millis(100))));
@@ -69,11 +71,21 @@ pub fn run() -> i32 {
     }
     let job = job_state();
     if job != Job::NotLoaded {
-        log::warn("watchdog_kickstart", &format!("reason=no_status_reply job={job:?}"));
-        match exec::launchctl(&["kickstart", "-k", &format!("system/{}", paths::LABEL_DAEMON)]) {
+        log::warn(
+            "watchdog_kickstart",
+            &format!("reason=no_status_reply job={job:?}"),
+        );
+        match exec::launchctl(&[
+            "kickstart",
+            "-k",
+            &format!("system/{}", paths::LABEL_DAEMON),
+        ]) {
             Ok(o) if o.success() => 0,
             Ok(o) => {
-                log::error("watchdog_kickstart_failed", &format!("code={:?}", o.exit_code()));
+                log::error(
+                    "watchdog_kickstart_failed",
+                    &format!("code={:?}", o.exit_code()),
+                );
                 1
             }
             Err(e) => {
@@ -100,7 +112,10 @@ pub fn recover() -> i32 {
         return 0;
     }
     if job_state() != Job::NotLoaded {
-        eprintln!("awaked: refusing --recover while system/{} is loaded (or its state is unknown)", paths::LABEL_DAEMON);
+        eprintln!(
+            "awaked: refusing --recover while system/{} is loaded (or its state is unknown)",
+            paths::LABEL_DAEMON
+        );
         return 1;
     }
     match realio::sync_disable() {

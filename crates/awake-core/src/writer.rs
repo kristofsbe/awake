@@ -6,12 +6,12 @@
 //! disable that failed at least once, or the startup recovery path). While the writer is
 //! not `Idle`, new grants get `ERR recovering`.
 
+use crate::Result;
 use crate::cmarker::CMarker;
 use crate::daemon_proto::ErrCode;
 use crate::pmset::parse_sleep_disabled;
 use crate::time::{MonoNs, NS_PER_SEC};
 use crate::types::Tri;
-use crate::Result;
 
 pub const CHILD_TIMEOUT_NS: u64 = 5 * NS_PER_SEC;
 pub const VERIFY_WINDOW_NS: u64 = 2 * NS_PER_SEC;
@@ -70,14 +70,33 @@ pub enum WriterEvent {
 #[derive(Clone, Debug)]
 enum Phase<C> {
     Idle,
-    EnPrecheck { child: C, started: MonoNs, marker: CMarker },
-    EnSetting { child: C, started: MonoNs },
-    EnVerify { until: MonoNs },
+    EnPrecheck {
+        child: C,
+        started: MonoNs,
+        marker: CMarker,
+    },
+    EnSetting {
+        child: C,
+        started: MonoNs,
+    },
+    EnVerify {
+        until: MonoNs,
+    },
     Enabled,
-    DisSetting { child: C, started: MonoNs },
-    DisVerifyLive { until: MonoNs },
-    DisGetting { child: C, started: MonoNs },
-    RetryWait { at: MonoNs },
+    DisSetting {
+        child: C,
+        started: MonoNs,
+    },
+    DisVerifyLive {
+        until: MonoNs,
+    },
+    DisGetting {
+        child: C,
+        started: MonoNs,
+    },
+    RetryWait {
+        at: MonoNs,
+    },
 }
 
 #[derive(Debug)]
@@ -114,7 +133,9 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     pub fn state_name(&self) -> &'static str {
         match self.phase {
             Phase::Idle => "idle",
-            Phase::EnPrecheck { .. } | Phase::EnSetting { .. } | Phase::EnVerify { .. } => "enabling",
+            Phase::EnPrecheck { .. } | Phase::EnSetting { .. } | Phase::EnVerify { .. } => {
+                "enabling"
+            }
             Phase::Enabled => "enabled",
             _ if self.recovering() => "recovering",
             _ => "disabling",
@@ -129,7 +150,10 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     pub fn is_disabling(&self) -> bool {
         matches!(
             self.phase,
-            Phase::DisSetting { .. } | Phase::DisVerifyLive { .. } | Phase::DisGetting { .. } | Phase::RetryWait { .. }
+            Phase::DisSetting { .. }
+                | Phase::DisVerifyLive { .. }
+                | Phase::DisGetting { .. }
+                | Phase::RetryWait { .. }
         )
     }
     /// A disable failed at least once, or the startup recovery path is running.
@@ -138,11 +162,17 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     }
     /// True while a 200 ms tick is useful (any transitional phase or a pending sleeper).
     pub fn needs_fast_tick(&self) -> bool {
-        !(self.is_idle() || self.is_enabled()) || self.sleeper.is_some() || self.sleep_owed.is_some()
+        !(self.is_idle() || self.is_enabled())
+            || self.sleeper.is_some()
+            || self.sleep_owed.is_some()
     }
 
     /// Starts the enable path. Guards are the daemon's job and must already have passed.
-    pub fn start_enable<I: WriterIo<Child = C>>(&mut self, io: &mut I, marker: CMarker) -> Result<(), ErrCode> {
+    pub fn start_enable<I: WriterIo<Child = C>>(
+        &mut self,
+        io: &mut I,
+        marker: CMarker,
+    ) -> Result<(), ErrCode> {
         // Also while a sleep-now is running or owed: enabling now would race it.
         if !self.is_idle() || self.sleeper.is_some() || self.sleep_owed.is_some() {
             return Err(ErrCode::Recovering);
@@ -151,14 +181,21 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
             Ok(false) => {}
             Ok(true) => return Err(ErrCode::ForeignSleepDisabled),
             Err(e) => {
-                io.log("error", &format!("enable: live SleepDisabled read failed: {e}"));
+                io.log(
+                    "error",
+                    &format!("enable: live SleepDisabled read failed: {e}"),
+                );
                 return Err(ErrCode::Internal);
             }
         }
         match io.spawn(PmsetCmd::Get) {
             Ok(child) => {
                 self.disable_queued = None;
-                self.phase = Phase::EnPrecheck { child, started: io.now(), marker };
+                self.phase = Phase::EnPrecheck {
+                    child,
+                    started: io.now(),
+                    marker,
+                };
                 Ok(())
             }
             Err(e) => {
@@ -169,7 +206,11 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     }
 
     /// Requests the disable path (lease released, revoked, expired, or shutdown).
-    pub fn request_disable<I: WriterIo<Child = C>>(&mut self, io: &mut I, sleep_after: bool) -> Vec<WriterEvent> {
+    pub fn request_disable<I: WriterIo<Child = C>>(
+        &mut self,
+        io: &mut I,
+        sleep_after: bool,
+    ) -> Vec<WriterEvent> {
         let mut ev = Vec::new();
         match self.phase {
             Phase::Enabled => self.begin_disable(io, sleep_after, &mut ev),
@@ -199,14 +240,24 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         ev
     }
 
-    fn begin_disable<I: WriterIo<Child = C>>(&mut self, io: &mut I, sleep_after: bool, ev: &mut Vec<WriterEvent>) {
+    fn begin_disable<I: WriterIo<Child = C>>(
+        &mut self,
+        io: &mut I,
+        sleep_after: bool,
+        ev: &mut Vec<WriterEvent>,
+    ) {
         if !self.is_disabling() {
             self.sleep_after = sleep_after;
         } else {
             self.sleep_after |= sleep_after;
         }
         match io.spawn(PmsetCmd::DisableSleep(false)) {
-            Ok(child) => self.phase = Phase::DisSetting { child, started: io.now() },
+            Ok(child) => {
+                self.phase = Phase::DisSetting {
+                    child,
+                    started: io.now(),
+                }
+            }
             Err(e) => {
                 io.log("error", &format!("disable: spawn pmset failed: {e}"));
                 self.fail_disable(io, ev);
@@ -217,8 +268,16 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
     fn fail_disable<I: WriterIo<Child = C>>(&mut self, io: &mut I, ev: &mut Vec<WriterEvent>) {
         self.attempt += 1;
         let backoff = (RETRY_BASE_SECS << (self.attempt - 1).min(5)).min(RETRY_MAX_SECS);
-        io.log("error", &format!("disable attempt {} failed; retrying in {backoff} s", self.attempt));
-        self.phase = Phase::RetryWait { at: io.now().plus_secs(backoff) };
+        io.log(
+            "error",
+            &format!(
+                "disable attempt {} failed; retrying in {backoff} s",
+                self.attempt
+            ),
+        );
+        self.phase = Phase::RetryWait {
+            at: io.now().plus_secs(backoff),
+        };
         ev.push(WriterEvent::DisableFailed);
     }
 
@@ -263,7 +322,11 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
 
         match self.phase.clone() {
             Phase::Idle | Phase::Enabled => {}
-            Phase::EnPrecheck { child, started, marker } => match io.poll_child(child) {
+            Phase::EnPrecheck {
+                child,
+                started,
+                marker,
+            } => match io.poll_child(child) {
                 None if Self::timed_out(now, started) => {
                     io.kill_child(child);
                     io.log("error", "enable: pmset -g timed out");
@@ -272,7 +335,11 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                 }
                 None => {}
                 Some(out) => {
-                    let persisted = if out.success { parse_sleep_disabled(&out.stdout) } else { Tri::Unknown };
+                    let persisted = if out.success {
+                        parse_sleep_disabled(&out.stdout)
+                    } else {
+                        Tri::Unknown
+                    };
                     match persisted {
                         Tri::Yes => {
                             self.phase = Phase::Idle;
@@ -290,9 +357,17 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                                 ev.push(WriterEvent::EnableFailed(ErrCode::Internal));
                             } else {
                                 match io.spawn(PmsetCmd::DisableSleep(true)) {
-                                    Ok(child) => self.phase = Phase::EnSetting { child, started: now },
+                                    Ok(child) => {
+                                        self.phase = Phase::EnSetting {
+                                            child,
+                                            started: now,
+                                        }
+                                    }
                                     Err(e) => {
-                                        io.log("error", &format!("enable: spawn pmset failed: {e}"));
+                                        io.log(
+                                            "error",
+                                            &format!("enable: spawn pmset failed: {e}"),
+                                        );
                                         ev.push(WriterEvent::EnableFailed(ErrCode::Internal));
                                         self.attempt = 0;
                                         self.begin_disable(io, false, &mut ev);
@@ -315,7 +390,9 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                 }
                 None => {}
                 Some(_) => {
-                    self.phase = Phase::EnVerify { until: now.plus_ms(VERIFY_WINDOW_NS / 1_000_000) };
+                    self.phase = Phase::EnVerify {
+                        until: now.plus_ms(VERIFY_WINDOW_NS / 1_000_000),
+                    };
                     self.verify_enable(io, now, &mut ev);
                 }
             },
@@ -328,7 +405,9 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                 }
                 None => {}
                 Some(_) => {
-                    self.phase = Phase::DisVerifyLive { until: now.plus_ms(VERIFY_WINDOW_NS / 1_000_000) };
+                    self.phase = Phase::DisVerifyLive {
+                        until: now.plus_ms(VERIFY_WINDOW_NS / 1_000_000),
+                    };
                     self.verify_disable_live(io, now, &mut ev);
                 }
             },
@@ -341,9 +420,16 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
                 }
                 None => {}
                 Some(out) => {
-                    let persisted = if out.success { parse_sleep_disabled(&out.stdout) } else { Tri::Unknown };
+                    let persisted = if out.success {
+                        parse_sleep_disabled(&out.stdout)
+                    } else {
+                        Tri::Unknown
+                    };
                     if persisted != Tri::No {
-                        io.log("error", &format!("disable: persisted SleepDisabled = {}", persisted.as_str()));
+                        io.log(
+                            "error",
+                            &format!("disable: persisted SleepDisabled = {}", persisted.as_str()),
+                        );
                         self.fail_disable(io, &mut ev);
                     } else {
                         // SleepDisabled is verifiably clear. Start the sleep-now *before*
@@ -381,12 +467,22 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         self.sleep_owed = Some((made + 1, now.plus_ms(SLEEPNOW_RETRY_NS / 1_000_000)));
         match io.spawn(PmsetCmd::SleepNow) {
             Ok(c) => self.sleeper = Some((c, now)),
-            Err(e) => io.log("error", &format!("sleepnow spawn failed (attempt {}): {e}", made + 1)),
+            Err(e) => io.log(
+                "error",
+                &format!("sleepnow spawn failed (attempt {}): {e}", made + 1),
+            ),
         }
     }
 
-    fn verify_enable<I: WriterIo<Child = C>>(&mut self, io: &mut I, now: MonoNs, ev: &mut Vec<WriterEvent>) {
-        let Phase::EnVerify { until } = self.phase else { return };
+    fn verify_enable<I: WriterIo<Child = C>>(
+        &mut self,
+        io: &mut I,
+        now: MonoNs,
+        ev: &mut Vec<WriterEvent>,
+    ) {
+        let Phase::EnVerify { until } = self.phase else {
+            return;
+        };
         match io.sleep_disabled_live() {
             Ok(true) => {
                 self.phase = Phase::Enabled;
@@ -406,11 +502,23 @@ impl<C: Copy + Eq + std::fmt::Debug> Writer<C> {
         }
     }
 
-    fn verify_disable_live<I: WriterIo<Child = C>>(&mut self, io: &mut I, now: MonoNs, ev: &mut Vec<WriterEvent>) {
-        let Phase::DisVerifyLive { until } = self.phase else { return };
+    fn verify_disable_live<I: WriterIo<Child = C>>(
+        &mut self,
+        io: &mut I,
+        now: MonoNs,
+        ev: &mut Vec<WriterEvent>,
+    ) {
+        let Phase::DisVerifyLive { until } = self.phase else {
+            return;
+        };
         match io.sleep_disabled_live() {
             Ok(false) => match io.spawn(PmsetCmd::Get) {
-                Ok(child) => self.phase = Phase::DisGetting { child, started: now },
+                Ok(child) => {
+                    self.phase = Phase::DisGetting {
+                        child,
+                        started: now,
+                    }
+                }
                 Err(e) => {
                     io.log("error", &format!("disable: spawn pmset -g failed: {e}"));
                     self.fail_disable(io, ev);
@@ -434,7 +542,12 @@ mod tests {
     #[derive(Clone)]
     enum Script {
         /// Exits after `ticks` polls with this outcome and side effect on the live value.
-        Exit { ticks: u32, success: bool, stdout: String, set_live: Option<bool> },
+        Exit {
+            ticks: u32,
+            success: bool,
+            stdout: String,
+            set_live: Option<bool>,
+        },
         /// Never exits (gets killed by the timeout).
         Hang,
         /// Spawn itself fails.
@@ -473,7 +586,12 @@ mod tests {
             }
         }
         fn exit(stdout: &str, set_live: Option<bool>) -> Script {
-            Script::Exit { ticks: 1, success: true, stdout: stdout.into(), set_live }
+            Script::Exit {
+                ticks: 1,
+                success: true,
+                stdout: stdout.into(),
+                set_live,
+            }
         }
         fn push(&mut self, s: Script) -> &mut Self {
             self.scripts.push_back(s);
@@ -518,7 +636,12 @@ mod tests {
             let (s, polls) = self.children.get_mut(&c)?;
             *polls += 1;
             match s.clone() {
-                Script::Exit { ticks, success, stdout, set_live } if *polls >= ticks => {
+                Script::Exit {
+                    ticks,
+                    success,
+                    stdout,
+                    set_live,
+                } if *polls >= ticks => {
                     if let Some(l) = set_live {
                         self.live = l;
                     }
@@ -539,7 +662,14 @@ mod tests {
     }
 
     fn marker() -> CMarker {
-        CMarker { lease: 1, boot: "B".into(), uid: 501, pid: 9, granted_wall: 0, deadline_mono: MonoNs(0) }
+        CMarker {
+            lease: 1,
+            boot: "B".into(),
+            uid: 501,
+            pid: 9,
+            granted_wall: 0,
+            deadline_mono: MonoNs(0),
+        }
     }
 
     fn run(w: &mut Writer<u32>, io: &mut FakeIo, max_ticks: u32) -> Vec<WriterEvent> {
@@ -555,7 +685,8 @@ mod tests {
     }
 
     fn enable_ok(w: &mut Writer<u32>, io: &mut FakeIo) {
-        io.push(FakeIo::exit(G_OFF, None)).push(FakeIo::exit("", Some(true)));
+        io.push(FakeIo::exit(G_OFF, None))
+            .push(FakeIo::exit("", Some(true)));
         w.start_enable(io, marker()).unwrap();
         assert_eq!(run(w, io, 50), vec![WriterEvent::EnableOk]);
         assert!(w.is_enabled());
@@ -568,7 +699,9 @@ mod tests {
         let mut w = Writer::new();
         enable_ok(&mut w, &mut io);
         io.lid_closed = true;
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None)).push(FakeIo::exit("", None));
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None))
+            .push(FakeIo::exit("", None));
         let mut ev = w.request_disable(&mut io, true);
         ev.extend(run(&mut w, &mut io, 50));
         assert_eq!(ev, vec![WriterEvent::DisableDone]);
@@ -582,11 +715,17 @@ mod tests {
         let mut io = FakeIo::new();
         io.live = true;
         let mut w: Writer<u32> = Writer::new();
-        assert_eq!(w.start_enable(&mut io, marker()), Err(ErrCode::ForeignSleepDisabled));
+        assert_eq!(
+            w.start_enable(&mut io, marker()),
+            Err(ErrCode::ForeignSleepDisabled)
+        );
         io.live = false;
         io.push(FakeIo::exit(G_ON, None));
         w.start_enable(&mut io, marker()).unwrap();
-        assert_eq!(run(&mut w, &mut io, 10), vec![WriterEvent::EnableFailed(ErrCode::ForeignSleepDisabled)]);
+        assert_eq!(
+            run(&mut w, &mut io, 10),
+            vec![WriterEvent::EnableFailed(ErrCode::ForeignSleepDisabled)]
+        );
         assert!(io.marker.is_none());
         assert!(!io.spawned.contains(&PmsetCmd::DisableSleep(true)));
     }
@@ -597,7 +736,10 @@ mod tests {
         let mut w: Writer<u32> = Writer::new();
         io.push(FakeIo::exit("garbage", None));
         w.start_enable(&mut io, marker()).unwrap();
-        assert_eq!(run(&mut w, &mut io, 10), vec![WriterEvent::EnableFailed(ErrCode::Internal)]);
+        assert_eq!(
+            run(&mut w, &mut io, 10),
+            vec![WriterEvent::EnableFailed(ErrCode::Internal)]
+        );
         assert!(w.is_idle());
     }
 
@@ -608,7 +750,10 @@ mod tests {
         let mut w: Writer<u32> = Writer::new();
         io.push(FakeIo::exit(G_OFF, None));
         w.start_enable(&mut io, marker()).unwrap();
-        assert_eq!(run(&mut w, &mut io, 10), vec![WriterEvent::EnableFailed(ErrCode::Internal)]);
+        assert_eq!(
+            run(&mut w, &mut io, 10),
+            vec![WriterEvent::EnableFailed(ErrCode::Internal)]
+        );
         assert!(!io.spawned.contains(&PmsetCmd::DisableSleep(true)));
     }
 
@@ -622,7 +767,13 @@ mod tests {
             .push(FakeIo::exit(G_OFF, None));
         w.start_enable(&mut io, marker()).unwrap();
         let ev = run(&mut w, &mut io, 50);
-        assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
+        assert_eq!(
+            ev,
+            vec![
+                WriterEvent::EnableFailed(ErrCode::Internal),
+                WriterEvent::DisableDone
+            ]
+        );
         assert!(io.marker.is_none());
     }
 
@@ -630,10 +781,19 @@ mod tests {
     fn enable_timeout_kills_and_disables() {
         let mut io = FakeIo::new();
         let mut w: Writer<u32> = Writer::new();
-        io.push(FakeIo::exit(G_OFF, None)).push(Script::Hang).push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None));
+        io.push(FakeIo::exit(G_OFF, None))
+            .push(Script::Hang)
+            .push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None));
         w.start_enable(&mut io, marker()).unwrap();
         let ev = run(&mut w, &mut io, 100);
-        assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
+        assert_eq!(
+            ev,
+            vec![
+                WriterEvent::EnableFailed(ErrCode::Internal),
+                WriterEvent::DisableDone
+            ]
+        );
         assert_eq!(io.killed.len(), 1);
     }
 
@@ -642,10 +802,19 @@ mod tests {
         let mut io = FakeIo::new();
         let mut w: Writer<u32> = Writer::new();
         // pmset "succeeds" but live never flips.
-        io.push(FakeIo::exit(G_OFF, None)).push(FakeIo::exit("", None)).push(FakeIo::exit("", None)).push(FakeIo::exit(G_OFF, None));
+        io.push(FakeIo::exit(G_OFF, None))
+            .push(FakeIo::exit("", None))
+            .push(FakeIo::exit("", None))
+            .push(FakeIo::exit(G_OFF, None));
         w.start_enable(&mut io, marker()).unwrap();
         let ev = run(&mut w, &mut io, 100);
-        assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
+        assert_eq!(
+            ev,
+            vec![
+                WriterEvent::EnableFailed(ErrCode::Internal),
+                WriterEvent::DisableDone
+            ]
+        );
     }
 
     #[test]
@@ -654,9 +823,12 @@ mod tests {
         let mut w = Writer::new();
         enable_ok(&mut w, &mut io);
         // Attempt 1: persisted still 1. Attempt 2: persisted unknown. Attempt 3: ok.
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_ON, None));
-        io.push(FakeIo::exit("", None)).push(FakeIo::exit("??", None));
-        io.push(FakeIo::exit("", None)).push(FakeIo::exit(G_OFF, None));
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_ON, None));
+        io.push(FakeIo::exit("", None))
+            .push(FakeIo::exit("??", None));
+        io.push(FakeIo::exit("", None))
+            .push(FakeIo::exit(G_OFF, None));
         w.request_disable(&mut io, false);
         let ev = run(&mut w, &mut io, 10);
         assert_eq!(ev, vec![WriterEvent::DisableFailed]);
@@ -665,7 +837,10 @@ mod tests {
         assert_eq!(w.start_enable(&mut io, marker()), Err(ErrCode::Recovering));
         assert!(io.marker.is_some(), "marker kept while not verified");
         let ev = run(&mut w, &mut io, 500);
-        assert_eq!(ev, vec![WriterEvent::DisableFailed, WriterEvent::DisableDone]);
+        assert_eq!(
+            ev,
+            vec![WriterEvent::DisableFailed, WriterEvent::DisableDone]
+        );
         assert!(io.marker.is_none());
         assert!(!w.recovering());
     }
@@ -676,7 +851,8 @@ mod tests {
         io.marker = Some(marker());
         io.live = true;
         let mut w: Writer<u32> = Writer::new();
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None));
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None));
         w.start_recovery(&mut io);
         assert!(w.recovering());
         assert_eq!(run(&mut w, &mut io, 20), vec![WriterEvent::DisableDone]);
@@ -688,7 +864,12 @@ mod tests {
         let mut io = FakeIo::new();
         let mut w: Writer<u32> = Writer::new();
         io.push(FakeIo::exit(G_OFF, None))
-            .push(Script::Exit { ticks: 3, success: true, stdout: String::new(), set_live: Some(true) })
+            .push(Script::Exit {
+                ticks: 3,
+                success: true,
+                stdout: String::new(),
+                set_live: Some(true),
+            })
             .push(FakeIo::exit("", Some(false)))
             .push(FakeIo::exit(G_OFF, None));
         w.start_enable(&mut io, marker()).unwrap();
@@ -706,7 +887,10 @@ mod tests {
         let mut w: Writer<u32> = Writer::new();
         io.push(Script::Hang);
         w.start_enable(&mut io, marker()).unwrap();
-        assert_eq!(w.request_disable(&mut io, false), vec![WriterEvent::EnableFailed(ErrCode::Internal)]);
+        assert_eq!(
+            w.request_disable(&mut io, false),
+            vec![WriterEvent::EnableFailed(ErrCode::Internal)]
+        );
         assert!(w.is_idle());
         assert!(io.marker.is_none());
     }
@@ -717,15 +901,27 @@ mod tests {
         let mut w = Writer::new();
         enable_ok(&mut w, &mut io);
         io.lid_closed = true;
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None));
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None));
         // sleepnow: spawn fails, then exits non-zero, then succeeds.
         io.push(Script::SpawnFail);
-        io.push(Script::Exit { ticks: 1, success: false, stdout: String::new(), set_live: None });
+        io.push(Script::Exit {
+            ticks: 1,
+            success: false,
+            stdout: String::new(),
+            set_live: None,
+        });
         io.push(FakeIo::exit("", None));
         w.request_disable(&mut io, true);
         run(&mut w, &mut io, 200);
         assert!(!w.needs_fast_tick());
-        assert_eq!(io.spawned.iter().filter(|c| **c == PmsetCmd::SleepNow).count(), 3);
+        assert_eq!(
+            io.spawned
+                .iter()
+                .filter(|c| **c == PmsetCmd::SleepNow)
+                .count(),
+            3
+        );
     }
 
     #[test]
@@ -734,7 +930,9 @@ mod tests {
         let mut w = Writer::new();
         enable_ok(&mut w, &mut io);
         io.lid_closed = true;
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None)).push(Script::SpawnFail);
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None))
+            .push(Script::SpawnFail);
         w.request_disable(&mut io, true);
         for _ in 0..8 {
             io.advance_ms(200);
@@ -743,7 +941,13 @@ mod tests {
         io.lid_closed = false;
         run(&mut w, &mut io, 200);
         assert!(!w.needs_fast_tick());
-        assert_eq!(io.spawned.iter().filter(|c| **c == PmsetCmd::SleepNow).count(), 1);
+        assert_eq!(
+            io.spawned
+                .iter()
+                .filter(|c| **c == PmsetCmd::SleepNow)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -761,7 +965,13 @@ mod tests {
         w.tick(&mut io); // → EnSetting (hangs)
         assert!(w.request_disable(&mut io, true).is_empty());
         let ev = run(&mut w, &mut io, 100);
-        assert_eq!(ev, vec![WriterEvent::EnableFailed(ErrCode::Internal), WriterEvent::DisableDone]);
+        assert_eq!(
+            ev,
+            vec![
+                WriterEvent::EnableFailed(ErrCode::Internal),
+                WriterEvent::DisableDone
+            ]
+        );
         assert_eq!(io.spawned.last(), Some(&PmsetCmd::SleepNow));
     }
 
@@ -771,7 +981,9 @@ mod tests {
         let mut w = Writer::new();
         enable_ok(&mut w, &mut io);
         io.lid_closed = true;
-        io.push(FakeIo::exit("", Some(false))).push(FakeIo::exit(G_OFF, None)).push(Script::Hang);
+        io.push(FakeIo::exit("", Some(false)))
+            .push(FakeIo::exit(G_OFF, None))
+            .push(Script::Hang);
         w.request_disable(&mut io, true);
         for _ in 0..6 {
             io.advance_ms(200);

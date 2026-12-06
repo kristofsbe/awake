@@ -3,7 +3,10 @@
 
 /// Parses `[prefix] k=v k=v …`. Tokens without `=` are ignored except that the first
 /// token must equal `expect_prefix` when one is given.
-pub fn parse_line<'a>(line: &'a str, expect_prefix: Option<&str>) -> Option<Vec<(&'a str, &'a str)>> {
+pub fn parse_line<'a>(
+    line: &'a str,
+    expect_prefix: Option<&str>,
+) -> Option<Vec<(&'a str, &'a str)>> {
     let mut toks = line.split_whitespace();
     if let Some(p) = expect_prefix
         && toks.next()? != p

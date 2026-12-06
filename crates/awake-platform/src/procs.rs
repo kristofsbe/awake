@@ -60,7 +60,9 @@ pub fn find_process(name: &str) -> Vec<i32> {
         .filter(|&p| p != me)
         .filter(|&p| {
             if long {
-                proc_path(p).map(|path| path.rsplit('/').next() == Some(name)).unwrap_or(false)
+                proc_path(p)
+                    .map(|path| path.rsplit('/').next() == Some(name))
+                    .unwrap_or(false)
             } else {
                 proc_name(p).as_deref() == Some(name)
             }
@@ -73,11 +75,22 @@ pub fn boot_session_uuid() -> Result<String> {
     let mut len = buf.len();
     // SAFETY: sysctlbyname with a valid name and output buffer.
     let r = unsafe {
-        libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr() as *mut _, &mut len, std::ptr::null_mut(), 0)
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr() as *mut _,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if r != 0 || len == 0 {
-        return Err(Error::internal(format!("sysctl kern.bootsessionuuid: {}", std::io::Error::last_os_error())));
+        return Err(Error::internal(format!(
+            "sysctl kern.bootsessionuuid: {}",
+            std::io::Error::last_os_error()
+        )));
     }
-    let s = String::from_utf8_lossy(&buf[..len]).trim_end_matches('\0').to_string();
+    let s = String::from_utf8_lossy(&buf[..len])
+        .trim_end_matches('\0')
+        .to_string();
     Ok(s)
 }
