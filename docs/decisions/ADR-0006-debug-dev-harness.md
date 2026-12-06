@@ -18,6 +18,6 @@ MODIFY, expiry, revoke events, recovery and the watchdog fallback.
 Release builds compile all of these out (`strings target/release/awaked | grep AWAKED_DEV`
 finds nothing), in line with SPEC §12.1.
 
-**Consequence.** The lease lifecycle was verified end to end on build-mac without root (see
+**Consequence.** The lease lifecycle was verified end to end on a build Mac without root (see
 CHANGELOG). The real `pmset` and IORegistry paths still need the §13.4 item 5 tests with
 sudo.

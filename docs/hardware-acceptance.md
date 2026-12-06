@@ -1,16 +1,21 @@
-# Hardware acceptance on test-macbook (SPEC §13.5)
+# Hardware acceptance (SPEC §13.5)
 
-A human has to do these: they involve closing the lid, unplugging the charger and
-connecting displays. For each test, keep the `pmset -g log` excerpt:
+Run these on an Apple Silicon MacBook. A human has to do them: they involve closing the
+lid, unplugging the charger and connecting displays. For each test, keep the `pmset -g log`
+excerpt:
 
 ```sh
 pmset -g log | grep -E "Sleep|Wake" | tail -20
 ```
 
-## 0. Build on test-macbook
+Judge every result from `Entering Sleep state` lines in `pmset -g log`, not from how the
+Mac feels: after a clamshell sleep on AC, a network DarkWake often follows within seconds,
+so the session looks unlocked and processes keep running even though the Mac did sleep.
+
+## 0. Build
 
 ```sh
-cd awake && git pull           # or: git clone https://github.com/kristofsbe/awake.git
+cd awake && git pull
 AWAKE_FORCE_B=1 cargo build --release   # B test build: only for H1–H7
 ./target/release/awake --version        # must say "B enabled"
 ./target/release/awake setup            # loads the B orphan watchdog (needed for --lid)
@@ -23,7 +28,8 @@ P0 probes to record in `docs/p0-results.md`:
 A=./target/release/awake
 $A probe thermal; $A probe power; $A probe sleepdisabled
 $A probe lid    # repeat for: lid open/closed × AC/battery × external display yes/no
-                # (with the lid closed, run it over ssh, or as: sleep 20; $A probe lid > /tmp/lid.txt)
+                # with the lid closed the Mac sleeps within seconds, so sample in a loop
+                # (e.g. every 0.5 s with timestamps) instead of a single delayed probe
 ```
 
 ## B gate (H1–H7)
@@ -58,8 +64,8 @@ sudo ./target/release/awake daemon install   # asks for your password
 | # | Do this | Pass if |
 |---|---|---|
 | H8 | `$A -t 30m --lid --no-sleep`, on battery, close the lid for 10 min | stays awake |
-| H9 | During H8: `kill -9` the awake client (from another machine: `ssh test-macbook pkill -9 -x awake`) | `pmset -g \| grep SleepDisabled` is gone or 0 within 2 s, and the Mac sleeps within 10 s |
-| H10 | `$A -t 30m --lid --no-sleep --min-battery <current% − 1>`, lid closed, on battery | revoked at the threshold (`guard_battery` in `/Library/Logs/awake/awaked.log`), and the Mac sleeps |
+| H9 | During H8: `kill -9` the awake client, e.g. a background `pkill -9 -x awake` timed to fire after the 10 min of H8 | `pmset -g \| grep SleepDisabled` is gone or 0 within 2 s, and the Mac sleeps within 10 s |
+| H10 | `$A -t 30m --lid --no-sleep --min-battery <current% − 1>`, lid closed, on battery. `--min-battery` accepts at most 95, so start when the battery reads 96 % or less | revoked at the threshold (`guard_battery` in `/Library/Logs/awake/awaked.log`), and the Mac sleeps |
 
 ## Display (H11)
 

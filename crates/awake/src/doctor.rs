@@ -85,7 +85,7 @@ pub fn run() -> i32 {
         r.warn(
             "mechanism B",
             "not validated on this macOS (B_SUPPORTED=0 in docs/p0-results.md); --lid refuses, use --lid --no-sleep",
-            Some("run the P0 hardware checklist (scripts/acceptance-mbp.md), then rebuild"),
+            Some("run the P0 hardware checklist (docs/hardware-acceptance.md), then rebuild"),
         );
     }
     check_agent_plist(&mut r, "user watchdog LaunchAgent", &paths::user_watchdog_plist(), paths::LABEL_USER_WATCHDOG, bowner::compiled_in());

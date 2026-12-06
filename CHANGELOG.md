@@ -2,8 +2,12 @@
 
 ## 1.0.0 (2026-12-05, first build)
 
-Implemented SPEC v1.0 milestones P0–P5 in code. Hardware acceptance (H1–H11 on test-macbook)
-and the sudo daemon tests are still pending; they need a human.
+Implemented SPEC v1.0 milestones P0–P5 in code.
+
+Hardware acceptance on a test MacBook (2026-12-06, see `docs/p0-results.md`): mechanism B
+passes H1, H2, H5 and H7 but fails H3 (plugging in or unplugging the charger with the lid
+closed makes macOS sleep), so B stays compiled out (`B_SUPPORTED=0`). Mechanism C passes
+H8 and H9. Still pending: H10, H11 and the sudo daemon failure drills (SPEC §13.4 item 5).
 
 ### Added
 - `awake-sys` (raw FFI), `awake-core` (pure logic with 42 table-driven tests),
@@ -23,7 +27,7 @@ and the sudo daemon tests are still pending; they need a human.
 - The menu bar (objc2): SF Symbols icon states, a 1 s refresh, an App Nap activity, and
   the login item.
 
-### Verified on build-mac (2026-12-05)
+### Verified on the build Mac (2026-12-05)
 - `cargo test --workspace` (59 tests, including engine tests against a fake platform and clock), `cargo clippy --workspace --all-targets -D warnings`,
   and `cargo tree -p awaked -e normal` lists only libc. `awaked` links only
   CoreFoundation, IOKit and libSystem.
@@ -45,7 +49,7 @@ and the sudo daemon tests are still pending; they need a human.
   disable is verified.
 - Menu bar (debug and release builds): renders and refreshes; SIGTERM (the same path as Quit) releases everything.
 
-### Fixed after an independent code review (all re-verified on build-mac)
+### Fixed after an independent code review (all re-verified on the build Mac)
 - awaked: EOF with a partial line put the root daemon in a 100% CPU loop; EOF now always drops the client.
 - Client: dropped daemon connections leaked (the reader thread held a cloned fd), exhausting the 4 slots and making the watchdog kickstart a live lease; `Conn` now shuts the socket down on drop.
 - awaked: if daemon setup failed (bad `/var/run/awake`, bind error), startup recovery never ran; it now runs `sync_disable` when the marker exists.
@@ -57,7 +61,7 @@ and the sudo daemon tests are still pending; they need a human.
 
 ### Fixed after a second review (Fable 5.2, GPT 6.2 Astra, Gemini 4 Neon; all high effort)
 Every finding was checked against the code before fixing; the debug harness re-ran the
-daemon changes on build-mac (2026-12-06).
+daemon changes on the build Mac (2026-12-06).
 - Installer: `sudo awake daemon install` always failed (`/var/run` is root:daemon 0775,
   and the exemption only matched `/private/var/run`); a reinstall also rejected the
   daemon's own socket. It now checks the socket's directory and accepts both spellings.
@@ -100,7 +104,7 @@ daemon changes on build-mac (2026-12-06).
   `bootstrap`. The C client waits up to 15 s for a GRANT reply (worst case 12 s).
 
 ### Fixed after a third review (GPT 6.2 Sol, Gemini 4 Neon, Fable 5.2; all high effort)
-Checked against the code first; daemon changes re-run in the debug harness on build-mac.
+Checked against the code first; daemon changes re-run in the debug harness on the build Mac.
 - awaked: an unusable instance-lock file made startup exit before recovery, and the
   watchdog fallback refused too (a regression from the second round); both now run
   unlocked. Reproduced and fixed in the harness.

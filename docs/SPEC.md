@@ -1,11 +1,11 @@
 # awake — Specification v1.0 (reviewed)
 
-A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu bar, and an optional root daemon for lid-closed operation. Built for one user on Apple Silicon to replace Amphetamine.
+A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu bar, and an optional root daemon for lid-closed operation. Built for Apple Silicon as a replacement for Amphetamine.
 
 | | |
 |---|---|
 | Version | 1.0 (2026-12-05). Draft 0.9 was reviewed by Gemini 4 Neon (high), GPT 6.2 Sol (high) and Claude Opus 5.5 (high); all blocking findings are resolved here (see §19) |
-| Readers | an implementation agent with SSH access to the build host `build-mac`, and the human who owns the target laptop `test-macbook` |
+| Readers | people implementing, reviewing or testing awake |
 | Normative words | **MUST**, **MUST NOT**, **SHOULD** and **MAY** as in RFC 2119 |
 
 ---
@@ -21,7 +21,7 @@ A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu b
 | Lid closed (explicit opt-in) | Mechanism **C**: `SleepDisabled` via `/usr/bin/pmset -a disablesleep 1`, only through `awaked`, with a lease, guards, a durable marker, recovery at every daemon start, and a watchdog. |
 | Never | Silent fallback from B to C, sudoers rules, network listeners, indefinite C sessions, private entitlements. |
 | Dependencies | `libc` everywhere. `objc2`, `objc2-foundation` and `objc2-app-kit` only in the menu bar feature. Nothing else. |
-| Hosts | Build and integration tests on **`build-mac`** (macOS). Lid, battery and charger acceptance on **`test-macbook`** (Apple Silicon MacBook, macOS 27.2.x), with a human present. Linux hosts cannot build this project. |
+| Hosts | Build and integration tests on any Apple Silicon Mac. Lid, battery and charger acceptance on an Apple Silicon MacBook, with a human present. Linux cannot build this project. |
 
 ![Architecture](diagrams/architecture.svg)
 
@@ -38,7 +38,7 @@ A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu b
 6. Keep dependencies minimal, use mostly Rust, and need no Xcode project, App Store sandbox or Developer ID.
 
 ### 1.2 Non-goals for v1
-- Remote control, Wake-on-LAN, scheduled wakes. Long-running jobs belong on `build-mac`.
+- Remote control, Wake-on-LAN, scheduled wakes.
 - Automatic triggers (on AC, on Wi-Fi network X, when a display connects…), mouse jiggler, drive-alive, statistics, notifications.
 - A user config file, JSON output, Intel Macs, macOS older than 14, distribution to others.
 
@@ -82,7 +82,7 @@ A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu b
 | CoreGraphics display heuristics | replaced by `DesktopMode` + AC |
 | NSProcessInfo thermal state | the public notify key is enough; NSProcessInfo would pull Foundation and libobjc into the core |
 
-**Observed on `test-macbook`** (2026-12-05, macOS 27.2.1, lid open, on battery):
+**Observed on a test MacBook** (macOS 27.2, lid open, on battery):
 - `AppleClamshellCausesSleep = No`, `AppleClamshellState = No`, `SleepDisabled = No`.
 - `pmset -g therm`: "No thermal warning level has been recorded", so it is unusable as a source.
 
@@ -168,9 +168,8 @@ awake/
 │   ├── local.awake.watchdog.plist      # user agent: B orphan cleanup
 │   └── local.awake.menubar.plist       # user agent: optional login item
 ├── scripts/
-│   ├── setup-user.sh  install-daemon.sh  uninstall-daemon.sh  uninstall-user.sh
-│   └── acceptance-mbp.md               # human checklist (§13.5)
-└── docs/ SPEC.md, ADRs, P0 results
+│   └── setup-user.sh  install-daemon.sh  uninstall-daemon.sh  uninstall-user.sh
+└── docs/ SPEC.md, ADRs, P0 results, hardware-acceptance.md (human checklist, §13.5)
 ```
 
 ### 4.3 Dependency policy
@@ -618,11 +617,10 @@ Quit
 
 | Host | Role | Notes |
 |---|---|---|
-| `build-mac` | **Build and integration** | Apple Silicon desktop; Rust stable + Xcode CLT. No lid and no battery: the B call returns success but no `AppleClamshell*` keys exist. C is safe to exercise here. |
-| `test-macbook` | **Hardware acceptance** | Apple Silicon MacBook, macOS 27.2.x, Rust 1.100 + Xcode 27.2 installed. A human must close lids, unplug chargers and connect displays. |
-| Linux | — | cannot build or run this project |
+| Build Mac | **Build and integration** | Apple Silicon Mac (a desktop is fine); Rust stable + Xcode CLT. On a desktop there is no lid and no battery: the B call returns success but no `AppleClamshell*` keys exist. C is safe to exercise here. |
+| Test MacBook | **Hardware acceptance** | Apple Silicon MacBook, macOS 27.2.x, Rust stable + Xcode CLT. A human must close lids, unplug chargers and connect displays. |
 
-The implementation agent **MUST ask the human first** before any of the following on any host: `sudo`, installing the daemon, `pmset` writes, `launchctl bootstrap`/`bootout` of system jobs, or rebooting.
+Whoever runs the tests **MUST ask the machine's owner first** before any of the following on any host: `sudo`, installing the daemon, `pmset` writes, `launchctl bootstrap`/`bootout` of system jobs, or rebooting.
 
 ### 13.2 Unit tests (`cargo test`, no hardware)
 
@@ -644,18 +642,18 @@ The implementation agent **MUST ask the human first** before any of the followin
 
 | Probe | Host | Pass criteria |
 |---|---|---|
-| `probe thermal` | build-mac + test-macbook | raw notify values match the 0–4 enum at idle; logs transitions under `yes > /dev/null` ×N load |
+| `probe thermal` | build Mac + MacBook | raw notify values match the 0–4 enum at idle; logs transitions under `yes > /dev/null` ×N load |
 | `probe power` | both | desktop ⇒ AC/None; laptop ⇒ correct % and source on plug/unplug |
-| `probe lid` | test-macbook | `AppleClamshellState`, `AppleClamshellCausesSleep`, `DesktopMode` recorded in states: lid open/closed × AC/battery × external display yes/no |
-| `probe clamshell --set 1/0` | build-mac | returns `KERN_SUCCESS` as uid 501 (call path only) |
+| `probe lid` | MacBook | `AppleClamshellState`, `AppleClamshellCausesSleep`, `DesktopMode` recorded in states: lid open/closed × AC/battery × external display yes/no |
+| `probe clamshell --set 1/0` | build Mac | returns `KERN_SUCCESS` as uid 501 (call path only) |
 | `probe sleepdisabled` | both | live and persisted values parsed |
 
-### 13.4 Integration on `build-mac`
+### 13.4 Integration on the build Mac
 1. A: `awake -t 2m` shows the assertion in `pmset -g assertions` with the timeout. Gone after exit. Gone after `kill -9`. Gone within ≤ 60 s after `kill -STOP`.
 2. Display: `awake -t 5m --display-off` run **from the logged-in GUI session** (Terminal, or `launchctl asuser`) turns the display off and keeps the process alive. `-w`, `--app` and `-- cmd` end correctly; signal forwarding and the exit code are correct.
 3. Agent: `start`/`stop`/`status`; A-only replacement without a gap (`pmset -g assertions` sampled at 100 ms); `kill -9` of the agent removes A; `menubar` refuses while a headless agent is running.
 4. B call path: `probe clamshell` succeeds. B orphan logic: arm B (with `B_SUPPORTED` forced in a test build), `kill -9` the owner ⇒ the watchdog clears it and removes the marker within 10 s; `kill -STOP` the owner ⇒ cleared within 70 s.
-5. Daemon (**ask the human for sudo first**):
+5. Daemon (**ask the owner for sudo first**):
    - install and uninstall, plus reinstall over a running daemon
    - an unauthorized uid is closed at accept
    - SIGSTOP the client ⇒ lease expiry ≤ 20 s
@@ -669,7 +667,7 @@ The implementation agent **MUST ask the human first** before any of the followin
    - after every test: both the marker state **and** the live/persisted `SleepDisabled` are checked
 6. `cargo tree -p awaked -e normal` lists only libc.
 
-### 13.5 Hardware acceptance on `test-macbook` (human; record `pmset -g log | grep -E "Sleep|Wake"` excerpts)
+### 13.5 Hardware acceptance on a MacBook (human; record `pmset -g log | grep -E "Sleep|Wake"` excerpts)
 
 | # | Test | Pass |
 |---|---|---|
@@ -693,7 +691,7 @@ The implementation agent **MUST ask the human first** before any of the followin
 
 | Phase | Deliverable | Exit criteria |
 |---|---|---|
-| **P0** | workspace skeleton, `awake-sys`, `awake probe *` | §13.3 recorded; H1–H7 run on test-macbook with a B test build; `docs/p0-results.md` sets `B_SUPPORTED` |
+| **P0** | workspace skeleton, `awake-sys`, `awake probe *` | §13.3 recorded; H1–H7 run on a MacBook with a B test build; `docs/p0-results.md` sets `B_SUPPORTED` |
 | **P1** | core + platform + `awake run` (A, display, all end conditions, signals, logs) | §13.2 items 1–3, 7, 12 green; §13.4 items 1–2 |
 | **P2** | agent, `start`/`stop`/`status`, `setup`, user watchdog, B mode (if supported), `doctor` | §13.2 items 4–6, 10; §13.4 items 3–4; H1–H7 re-run with the real build |
 | **P3** | `awaked`, watchdog daemon, installer/uninstaller, C mode | §13.2 items 8–9, 11; §13.4 items 5–6; H8–H10 |
@@ -717,13 +715,12 @@ If P0 shows B doesn't work on macOS 27, B is compiled out. `--lid` then explains
 
 ---
 
-## 16. Handoff instructions for the implementation thread
+## 16. Development rules
 
-1. Work on a build Mac (git repo; commit per milestone). Linux can't build this project; don't cross-compile.
-2. Follow the milestones in order. Don't start P3 before P2's exit criteria are met. Stop at every human-required step (§13.1, §13.5) and ask, giving exact commands.
-3. For `test-macbook` tests: if `ssh test-macbook` works, deploy with `scp`. Otherwise give the human `git pull && cargo build --release` steps to run on `test-macbook`.
-4. Keep `docs/p0-results.md`, `docs/decisions/ADR-*.md` (any deviation from this spec) and a `CHANGELOG.md`.
-5. Definition of done: §13 fully passes, `cargo clippy -- -D warnings` is clean, `cargo tree` meets the policy, the README covers install, uninstall, every command, and the recovery commands (`sudo pmset -a disablesleep 0`, `awake doctor`).
+1. Build and test on macOS (Apple Silicon). Linux can't build this project; don't cross-compile.
+2. Follow the milestones in order. Steps that need a human or root (§13.1, §13.5) are run by, or with the consent of, the machine's owner.
+3. Keep `docs/p0-results.md`, `docs/decisions/ADR-*.md` (any deviation from this spec) and `CHANGELOG.md` up to date.
+4. Definition of done: §13 fully passes, `cargo clippy -- -D warnings` is clean, `cargo tree` meets the policy, the README covers install, uninstall, every command, and the recovery commands (`sudo pmset -a disablesleep 0`, `awake doctor`).
 
 ---
 
@@ -769,7 +766,6 @@ Triggers (on AC, while app X runs, when a display connects, schedule), deferred 
 | FFI details (assertion level 255, `mach_task_self`, `SOL_LOCAL`, CFBoolean, `ESRCH`, `EVFILT_SIGNAL`) | Gemini, Opus | §5.1, §6.3, §8.2 |
 | `/tmp` agent-socket squatting | Gemini | `~/Library/Application Support/awake/agent.sock` with fallback (§10) |
 | `proc_name` truncation | Opus, Gemini | `proc_pidpath` basename fallback (§6.1) |
-| Sudo on build-mac | Opus | Ask-first rule (§13.1) |
 | Cuts: user config, `--json`, doctor `--fix`, rate limit, log rotation, NSProcessInfo, CoreGraphics, heartbeat file, in-process hang thread, deferred clear | Opus, Gemini, Sol | Cut or moved to backlog (§17) |
 | Not adopted: cut `--app` (Gemini) | — | Kept: the owner asked for "while app X runs"; the truncation fallback addresses the edge case |
 | Not adopted: C AC-only by default (Sol) | — | Kept on battery (the owner wants lid-closed on battery), but behind `allow_battery` and the H8–H10 acceptance gate |
