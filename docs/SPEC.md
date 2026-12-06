@@ -492,7 +492,7 @@ A guard trip ends the session, records the reason in status and the log, and giv
 
 ```
 awake [run] [END] [DISPLAY] [LID] [GUARDS] [-q] [-- CMD ARGS...]
-  END      -t, --for DURATION      90s | 45m | 4h | 1h30m   (max 7d for lid-off)
+  END      -t, --for DURATION      90s | 45m | 4h | 1h30m | 2d   (max 7d for lid-off)
            --until HH:MM           next occurrence, local time
            -w, --pid PID
            --app NAME
@@ -512,7 +512,7 @@ awake watchdog                       one-shot B orphan cleanup (LaunchAgent)
 awake setup | awake unsetup          install/remove the user LaunchAgents (watchdog; menubar login item with --login)
 awake doctor                         diagnostics + suggested commands (no automatic fixes)
 sudo awake daemon install [--uid N] | uninstall | status
-awake probe clamshell [--set 0|1] | thermal | power | lid | sleepdisabled     (dev probes; print raw values)
+awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisabled     (dev probes; print raw values)
 ```
 
 **Exit codes:**
@@ -525,7 +525,7 @@ awake probe clamshell [--set 0|1] | thermal | power | lid | sleepdisabled     (d
 | 3 | guard tripped, or cooldown |
 | 4 | daemon unreachable or unauthorized |
 | 5 | busy (another B/C owner, or another agent) |
-| 130 | interrupted |
+| 129 / 130 / 143 | interrupted (SIGHUP / SIGINT / SIGTERM) |
 | with `-- CMD` | the child's exit code, or 128+signal |
 
 **Output:**
@@ -566,7 +566,7 @@ Keep awake          ▸ 30 min · 1 h · 2 h · 4 h · 8 h · Until stopped
 Turn display off now
 ☐ Keep display on
 ☐ Lid-closed mode                                 (B; hidden/disabled if not validated)
-☐ Lid-closed: block all sleep (needs awaked)      (C; disabled if daemon missing; picks 2 h if "Until stopped")
+☐ Lid-closed: block all sleep (needs awaked)      (C; disabled if daemon missing; uses daemon cap if "Until stopped")
 Stop
 ──────────
 Details             ▸ Battery 64 % · on battery
@@ -575,11 +575,13 @@ Details             ▸ Battery 64 % · on battery
                       B asserted by awake: no
                       SleepDisabled: 0 (persisted 0)
                       Unexpected sleeps this session: 0
+                      Mechanism: A                (or A+B, A+C, none; or Thermal cooldown: <left>)
 ☐ Open at login
 Quit
 ```
 
-- Selecting "Until stopped" while C is checked ⇒ C uses the daemon cap (12 h), and the status line says so.
+- Selecting "Until stopped" while C is checked ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the status line says so.
+- The 7th Details row shows `Mechanism: A`, `A+B`, `A+C`, or `none`, or `Thermal cooldown: <left>` while a thermal cooldown is active.
 
 ---
 
@@ -651,11 +653,12 @@ Whoever runs the tests **MUST ask the machine's owner first** before any of the 
 ### 13.4 Integration on the build Mac
 1. A: `awake -t 2m` shows the assertion in `pmset -g assertions` with the timeout. Gone after exit. Gone after `kill -9`. Gone within ≤ 60 s after `kill -STOP`.
 2. Display: `awake -t 5m --display-off` run **from the logged-in GUI session** (Terminal, or `launchctl asuser`) turns the display off and keeps the process alive. `-w`, `--app` and `-- cmd` end correctly; signal forwarding and the exit code are correct.
-3. Agent: `start`/`stop`/`status`; A-only replacement without a gap (`pmset -g assertions` sampled at 100 ms); `kill -9` of the agent removes A; `menubar` refuses while a headless agent is running.
+3. Agent: `start`/`stop`/`status`; A-only replacement without a gap (`pmset -g assertions` sampled at 100 ms); `kill -9` of the agent removes A.
 4. B call path: `probe clamshell` succeeds. B orphan logic: arm B (with `B_SUPPORTED` forced in a test build), `kill -9` the owner ⇒ the watchdog clears it and removes the marker within 10 s; `kill -STOP` the owner ⇒ cleared within 70 s.
 5. Daemon (**ask the owner for sudo first**):
    - install and uninstall, plus reinstall over a running daemon
    - an unauthorized uid is closed at accept
+   - a second `awaked` instance is refused (exit 1, via `awaked.lock`) without touching the socket or marker
    - SIGSTOP the client ⇒ lease expiry ≤ 20 s
    - `kill -9` the client ⇒ cleared in ≤ 1 s
    - `kill -9 awaked` with an active lease ⇒ cleared after the restart
@@ -666,6 +669,7 @@ Whoever runs the tests **MUST ask the machine's owner first** before any of the 
    - reboot with an active lease (**ask first**) ⇒ cleared after boot
    - after every test: both the marker state **and** the live/persisted `SleepDisabled` are checked
 6. `cargo tree -p awaked -e normal` lists only libc.
+7. Second instance: starting a second `awake agent --headless` or `awake menubar` while another agent holds `agent.lock` exits 5 (`busy`); when `awake menubar` is launched by its login item (`XPC_SERVICE_NAME=local.awake.menubar`), it exits 0 instead so `KeepAlive{SuccessfulExit=false}` does not relaunch it in a loop.
 
 ### 13.5 Hardware acceptance on a MacBook (human; record `pmset -g log | grep -E "Sleep|Wake"` excerpts)
 
@@ -695,7 +699,7 @@ Whoever runs the tests **MUST ask the machine's owner first** before any of the 
 | **P1** | core + platform + `awake run` (A, display, all end conditions, signals, logs) | §13.2 items 1–3, 7, 12 green; §13.4 items 1–2 |
 | **P2** | agent, `start`/`stop`/`status`, `setup`, user watchdog, B mode (if supported), `doctor` | §13.2 items 4–6, 10; §13.4 items 3–4; H1–H7 re-run with the real build |
 | **P3** | `awaked`, watchdog daemon, installer/uninstaller, C mode | §13.2 items 8–9, 11; §13.4 items 5–6; H8–H10 |
-| **P4** | menu bar, login item | manual UI pass; Quit releases everything; App Nap check (session survives 1 h with the menu bar hidden behind other apps) |
+| **P4** | menu bar, login item | §13.4 item 7; manual UI pass; Quit releases everything; App Nap check (session survives 1 h with the menu bar hidden behind other apps) |
 | **P5** | hardening + README | full §13 pass; uninstall leaves no files and no foreign state changed |
 
 If P0 shows B doesn't work on macOS 27, B is compiled out. `--lid` then explains it and points to `--lid --no-sleep`; C is still explicit opt-in only.

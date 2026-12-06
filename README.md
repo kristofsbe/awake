@@ -107,7 +107,7 @@ Start with `awake menubar` or install as a login item via `awake setup --login`.
 
 Menu items:
 - **Status line** — current session, remaining time/end clock, or recent error.
-- **Keep awake** — `30 min`, `1 h`, `2 h`, `4 h`, `8 h`, or `Until stopped` (with C enabled, `Until stopped` uses the daemon's `max_session_hours` cap, 12 h by default).
+- **Keep awake** — `30 min`, `1 h`, `2 h`, `4 h`, `8 h`, or `Until stopped` (with C enabled, `Until stopped` uses the daemon cap: 12 h, or `max_session_hours` if lower).
 - **Turn display off now** — immediately sleeps the display without changing the session.
 - **Keep display on** — toggles display-sleep prevention (re-applied live to an active session).
 - **Lid-closed mode** — mechanism B toggle (hidden in default builds while `B_SUPPORTED=0`).

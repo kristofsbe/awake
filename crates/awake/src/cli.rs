@@ -12,19 +12,19 @@ awake — keep this Mac awake, safely
 
 USAGE
   awake [run] [END] [DISPLAY] [LID] [GUARDS] [-q] [-- CMD ARGS...]
-  awake start [END] [DISPLAY] [LID] [GUARDS]   hand the session to the background agent
-  awake stop                                   end the agent's session
-  awake status                                 session + real system state
-  awake display-off                            turn the display off now (no session change)
-  awake menubar                                agent with menu bar UI
-  awake agent --headless                       agent without UI
-  awake watchdog                               one-shot B orphan cleanup (LaunchAgent)
-  awake setup [--login] | awake unsetup        install/remove the user LaunchAgents
-  awake doctor                                 diagnostics + suggested fix commands
+  awake start [END] [DISPLAY] [LID] [GUARDS] [-q]   hand the session to the background agent
+  awake stop                                        end the agent's session
+  awake status                                      session + real system state
+  awake display-off                                 turn the display off now (no session change)
+  awake menubar                                     agent with menu bar UI
+  awake agent --headless                            agent without UI
+  awake watchdog                                    one-shot B orphan cleanup (LaunchAgent)
+  awake setup [--login] | awake unsetup             install/remove the user LaunchAgents
+  awake doctor                                      diagnostics + suggested fix commands
   sudo awake daemon install [--uid N] | uninstall | status
   awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisabled
 
-END       -t, --for DURATION     90s | 45m | 4h | 1h30m   (max 7d without --lid)
+END       -t, --for DURATION     90s | 45m | 4h | 1h30m | 2d   (max 7d without --lid)
           --until HH:MM          next occurrence, local time
           -w, --pid PID          while PID runs
           --app NAME             while an app/process named NAME runs
@@ -38,7 +38,8 @@ OTHER     -q, --quiet   -h, --help   -V, --version
 
 EXIT CODES
   0 ok · 1 usage/invalid target · 2 mechanism unavailable · 3 guard tripped or cooldown
-  4 daemon unreachable · 5 busy · 130 interrupted · with -- CMD: the command's exit code
+  4 daemon unreachable · 5 busy · 129/130/143 SIGHUP/SIGINT/SIGTERM
+  with -- CMD: the command's exit code (or 128+signal)
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
