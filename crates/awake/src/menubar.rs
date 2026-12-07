@@ -311,7 +311,7 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
-/// Bundled template icons (18 × 18 pt SVG, embedded in the binary). Every other icon
+/// Bundled template icons (22 × 18 pt SVG, embedded in the binary). Every other icon
 /// name is an SF Symbol.
 const ICON_CUP_IDLE: &str = "awake.cup.idle";
 const ICON_CUP_ACTIVE: &str = "awake.cup.active";
