@@ -14,12 +14,16 @@ use awake_core::time::format_duration;
 use awake_platform::{localtime, log, paths, signals};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
     NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
 };
-use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString, NSTimer};
+use objc2_foundation::{
+    NSActivityOptions, NSData, NSObjectProtocol, NSProcessInfo, NSString, NSTimer,
+};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -307,6 +311,29 @@ fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
+/// Bundled template icons (18 × 18 pt SVG, embedded in the binary). Every other icon
+/// name is an SF Symbol.
+const ICON_CUP_IDLE: &str = "awake.cup.idle";
+const ICON_CUP_ACTIVE: &str = "awake.cup.active";
+const ICON_CUP_LID: &str = "awake.cup.lid";
+
+fn icon_image(name: &str) -> Option<Retained<NSImage>> {
+    let svg: &[u8] = match name {
+        ICON_CUP_IDLE => include_bytes!("../assets/cup-idle.svg"),
+        ICON_CUP_ACTIVE => include_bytes!("../assets/cup-active.svg"),
+        ICON_CUP_LID => include_bytes!("../assets/cup-lid.svg"),
+        _ => {
+            return NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &ns(name),
+                Some(&ns("awake")),
+            );
+        }
+    };
+    let img = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg))?;
+    img.setAccessibilityDescription(Some(&ns("awake")));
+    Some(img)
+}
+
 fn item(
     mtm: MainThreadMarker,
     title: &str,
@@ -446,16 +473,13 @@ impl Ui {
         }
         *self.symbol.borrow_mut() = name.to_string();
         if let Some(button) = self.item.button(self.mtm) {
-            match NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &ns(name),
-                Some(&ns("awake")),
-            ) {
+            match icon_image(name) {
                 Some(img) => {
                     img.setTemplate(true);
                     button.setImage(Some(&img));
                     button.setTitle(&ns(""));
                 }
-                None => button.setTitle(&ns("☕")),
+                None => button.setTitle(&ns("awake")),
             }
         }
     }
@@ -489,11 +513,11 @@ impl Ui {
         let sym = if warn {
             "exclamationmark.triangle"
         } else if lid_active {
-            "laptopcomputer"
+            ICON_CUP_LID
         } else if s.active {
-            "cup.and.saucer.fill"
+            ICON_CUP_ACTIVE
         } else {
-            "cup.and.saucer"
+            ICON_CUP_IDLE
         };
         self.set_symbol(sym);
 

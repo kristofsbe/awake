@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Menu bar icon: bundled minimalist cup (no saucer) template images: outline when idle,
+  filled when active, filled with the base split off by a gap in lid-closed mode. Replaces
+  the SF Symbols cup-and-saucer and laptop.
+- Minimum macOS is now 26 (the only version the bundled-SVG icon loading is tested on).
+
 ## 1.0.0 (2026-12-05, first build)
 
 Implemented SPEC v1.0 milestones P0–P5 in code.

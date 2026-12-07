@@ -21,7 +21,7 @@ A small, fail-safe macOS keep-awake utility written in Rust for Apple Silicon. I
 
 ## Install
 
-**Requirements:** macOS 14 or later on Apple Silicon, Rust stable, and Xcode command-line tools. No Xcode project or Developer ID is required (binaries are ad-hoc signed).
+**Requirements:** macOS 26 or later on Apple Silicon, Rust stable, and Xcode command-line tools. No Xcode project or Developer ID is required (binaries are ad-hoc signed).
 
 ```sh
 # 1. Install the awake CLI and menu bar binary into ~/.cargo/bin (stable path for LaunchAgents)
@@ -105,7 +105,7 @@ Syntax: `awake [run] [END] [DISPLAY] [LID] [GUARDS] [-q] [-- CMD ARGS...]`
 
 ### Menu bar
 
-Start with `awake menubar` or install as a login item via `awake setup --login`. The icon reflects state using SF Symbols: empty cup (idle), filled cup (active), laptop (lid-closed mode), or warning triangle (warning or error).
+Start with `awake menubar` or install as a login item via `awake setup --login`. The icon reflects state: outline cup (idle), filled cup (active), filled cup with its base split off by a gap (lid-closed mode), or warning triangle (warning or error).
 
 Menu items:
 - **Status line** — current session, remaining time/end clock, or recent error.

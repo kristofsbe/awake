@@ -546,14 +546,14 @@ awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisab
 
 ## 11. Menu bar (`awake menubar`, feature `menubar`)
 
-- `NSApplication` with `NSApplicationActivationPolicyAccessory` (no Dock icon). `NSStatusItem` uses SF Symbols via `NSImage imageWithSystemSymbolName:` with no bundled assets:
+- `NSApplication` with `NSApplicationActivationPolicyAccessory` (no Dock icon). The `NSStatusItem` image is a template image: one of three 18 × 18 pt SVGs in `crates/awake/assets/`, embedded in the binary with `include_bytes!` and loaded with `NSImage initWithData:`, or an SF Symbol via `NSImage imageWithSystemSymbolName:`. Tested on macOS 26 and later:
 
-| State | Symbol |
+| State | Image |
 |---|---|
-| Idle | `cup.and.saucer` |
-| Active | `cup.and.saucer.fill` |
-| Lid mode | `laptopcomputer` |
-| Warning or unreliable | `exclamationmark.triangle` |
+| Idle | `assets/cup-idle.svg` (outline cup, no saucer) |
+| Active | `assets/cup-active.svg` (filled cup) |
+| Lid mode | `assets/cup-lid.svg` (filled cup, base split off by a gap) |
+| Warning or unreliable | SF Symbol `exclamationmark.triangle` |
 
 - **App Nap:** while any session is active, hold `NSProcessInfo.processInfo.beginActivityWithOptions(NSActivityUserInitiated | NSActivityLatencyCritical, reason)`, and end it when idle.
 - **Threads:** the UI runs on the main thread and the engine thread is as in §6.3. A 1 s `NSTimer` refreshes the menu from the `Snapshot`. Quit runs the same path as Stop, then exits.

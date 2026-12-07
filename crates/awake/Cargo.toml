@@ -20,7 +20,7 @@ libc.workspace = true
 awake-core.workspace = true
 awake-platform.workspace = true
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSString", "NSObject", "NSProcessInfo", "NSTimer", "NSDate", "NSRunLoop"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSData", "NSString", "NSObject", "NSProcessInfo", "NSTimer", "NSDate", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSView", "NSMenu", "NSMenuItem", "NSImage"] }
 
 [lints]
