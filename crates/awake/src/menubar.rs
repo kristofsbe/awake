@@ -1,7 +1,11 @@
-//! `awake menubar` (SPEC §11): the agent plus a native `NSStatusItem` built with objc2.
+//! `awake menubar` (SPEC §11): the agent plus a native `NSStatusItem` and a panel
+//! (`NSPopover`) built with objc2.
+//!
+//! Clicks on the icon: left-click toggles a session ("until stopped", with the current
+//! toggles); right-click or Control-click opens the panel.
 //!
 //! Threads: AppKit on the main thread; the engine and the agent socket as in the
-//! headless agent. A 1 s `NSTimer` refreshes the menu from the engine `Snapshot`. Menu
+//! headless agent. A 0.5 s `NSTimer` refreshes the panel from the engine `Snapshot`. UI
 //! actions never block the main thread: starting a session (which may wait for awaked)
 //! runs on a short-lived worker thread.
 
@@ -9,6 +13,7 @@ use crate::agent;
 use crate::engine::EngineHandle;
 use crate::setup;
 use crate::snapshot::Snapshot;
+use crate::wheel::WheelView;
 use awake_core::session::{DisplayPolicy, EndRequest, LidMode, Request};
 use awake_core::time::format_duration;
 use awake_platform::{localtime, log, paths, signals};
@@ -18,11 +23,16 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
-    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSApplication, NSApplicationActivationPolicy, NSBezelStyle, NSBox, NSBoxType, NSButton,
+    NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSFont, NSFontWeightSemibold, NSImage, NSImageView,
+    NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSResponder,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSStatusBar, NSStatusItem, NSSwitch,
+    NSTextAlignment, NSTextField, NSView, NSViewController,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSData, NSObjectProtocol, NSProcessInfo, NSString, NSTimer,
+    NSActivityOptions, NSArray, NSData, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect,
+    NSRectEdge, NSSize, NSString, NSTimer,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
@@ -54,13 +64,22 @@ fn c_until_stopped() -> EndRequest {
     }
 }
 
-const DURATIONS: [(&str, u64); 6] = [
-    ("30 min", 30 * 60),
-    ("1 h", 3600),
-    ("2 h", 2 * 3600),
-    ("4 h", 4 * 3600),
-    ("8 h", 8 * 3600),
-    ("Until stopped", 0),
+/// Preset buttons while idle (seconds; 0 = until stopped).
+const PRESETS: [(&str, u64); 6] = [
+    ("30m", 30 * 60),
+    ("45m", 45 * 60),
+    ("1h", 3600),
+    ("2h", 2 * 3600),
+    ("4h", 4 * 3600),
+    ("∞", 0),
+];
+
+/// Extend buttons while active (seconds added; 0 = switch to until stopped).
+const EXTENDS: [(&str, u64); 4] = [
+    ("+15m", 15 * 60),
+    ("+30m", 30 * 60),
+    ("+1h", 3600),
+    ("∞", 0),
 ];
 
 pub struct State {
@@ -68,9 +87,11 @@ pub struct State {
     keep_display_on: Cell<bool>,
     lid_b: Cell<bool>,
     lid_c: Cell<bool>,
-    /// The last error from a background action, shown in the status line for 15 s.
+    /// The last error from a background action, shown in the panel for 15 s.
     last_error: Arc<Mutex<Option<(String, Instant)>>>,
     busy: Arc<Mutex<bool>>,
+    /// Timer ticks (0.5 s each), so a hidden panel refreshes only every other tick.
+    ticks: Cell<u64>,
 }
 
 define_class!(
@@ -84,14 +105,98 @@ define_class!(
     unsafe impl NSObjectProtocol for MenuTarget {}
 
     impl MenuTarget {
-        #[unsafe(method(awKeep:))]
-        fn aw_keep(&self, sender: Option<&AnyObject>) {
-            let tag: isize = match sender {
-                // SAFETY: the sender of these actions is always an NSMenuItem.
-                Some(s) => unsafe { msg_send![s, tag] },
-                None => 0,
-            };
-            self.start_with(tag.max(0) as u64);
+        /// The status item button: left-click toggles, right/Control-click opens the panel.
+        #[unsafe(method(awClick:))]
+        fn aw_click(&self, _sender: Option<&AnyObject>) {
+            let mtm = self.mtm();
+            let secondary = NSApplication::sharedApplication(mtm)
+                .currentEvent()
+                .is_some_and(|e| {
+                    e.r#type() == NSEventType::RightMouseUp
+                        || e.modifierFlags().contains(NSEventModifierFlags::Control)
+                });
+            if secondary {
+                self.toggle_panel();
+            } else if self.ivars().h.snapshot().active {
+                self.stop();
+            } else {
+                self.start_end(EndRequest::Indefinite);
+            }
+        }
+
+        #[unsafe(method(awShowPanel:))]
+        fn aw_show_panel(&self, _sender: Option<&AnyObject>) {
+            self.toggle_panel();
+        }
+
+        #[unsafe(method(awPreset:))]
+        fn aw_preset(&self, sender: Option<&AnyObject>) {
+            // Presets only set the picker; the big button starts the session.
+            let secs = tag_of(sender);
+            PANEL.with(|p| {
+                if let Some(p) = p.borrow().as_ref() {
+                    p.apply_preset(secs);
+                }
+            });
+        }
+
+        #[unsafe(method(awExtend:))]
+        fn aw_extend(&self, sender: Option<&AnyObject>) {
+            let add = tag_of(sender);
+            let snap = self.ivars().h.snapshot();
+            if !snap.active {
+                return;
+            }
+            match (add, snap.remaining_secs) {
+                (0, _) => self.resubmit(|r| r.end = EndRequest::Indefinite),
+                (n, Some(left)) => self.resubmit(|r| r.end = EndRequest::For(left + n)),
+                _ => {}
+            }
+        }
+
+        /// The big button: Start (from the wheels) while idle, Stop while active.
+        #[unsafe(method(awPrimary:))]
+        fn aw_primary(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().h.snapshot().active {
+                self.stop();
+                return;
+            }
+            let picked = PANEL.with(|p| p.borrow().as_ref().map(|p| p.picked()));
+            match picked {
+                Some(Picked::Indefinite) => self.start_end(EndRequest::Indefinite),
+                Some(Picked::For(secs)) if secs > 0 => self.start_end(EndRequest::For(secs)),
+                Some(Picked::Until(h, m)) => {
+                    let now = localtime::now_unix();
+                    match localtime::resolve_local_hm(h, m, now) {
+                        Ok(t) => self.start_end(EndRequest::Until {
+                            wall_unix: t.max(0) as u64,
+                            desc: format!("until {h:02}:{m:02}"),
+                        }),
+                        Err(e) => self.set_error(format!("{e}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        #[unsafe(method(awMode:))]
+        fn aw_mode(&self, _sender: Option<&AnyObject>) {
+            PANEL.with(|p| {
+                if let Some(p) = p.borrow().as_ref() {
+                    p.mode_changed();
+                }
+            });
+            self.refresh();
+        }
+
+        #[unsafe(method(awDetails:))]
+        fn aw_details(&self, _sender: Option<&AnyObject>) {
+            PANEL.with(|p| {
+                if let Some(p) = p.borrow().as_ref() {
+                    p.show_more.set(!p.show_more.get());
+                }
+            });
+            self.refresh();
         }
 
         #[unsafe(method(awDisplayOff:))]
@@ -132,12 +237,6 @@ define_class!(
             self.reapply();
         }
 
-        #[unsafe(method(awStop:))]
-        fn aw_stop(&self, _sender: Option<&AnyObject>) {
-            let h = self.ivars().h.clone();
-            std::thread::spawn(move || h.stop());
-        }
-
         #[unsafe(method(awLogin:))]
         fn aw_login(&self, _sender: Option<&AnyObject>) {
             if setup::login_item_installed() {
@@ -146,10 +245,10 @@ define_class!(
                 match setup::current_bin() {
                     Ok(bin) => {
                         if let Err(e) = setup::install_login_item(&bin) {
-                            *self.ivars().last_error.lock().unwrap() = Some((format!("login item: {e}"), Instant::now()));
+                            self.set_error(format!("login item: {e}"));
                         }
                     }
-                    Err(e) => *self.ivars().last_error.lock().unwrap() = Some((format!("login item: {e}"), Instant::now())),
+                    Err(e) => self.set_error(format!("login item: {e}")),
                 }
             }
             self.refresh();
@@ -171,16 +270,36 @@ define_class!(
 
         #[unsafe(method(awTick:))]
         fn aw_tick(&self, _timer: Option<&AnyObject>) {
-            self.refresh();
+            // Twice a second while the panel is open, so the countdown never skips a
+            // second through timer jitter; once a second otherwise (icon and tooltip).
+            let n = self.ivars().ticks.get().wrapping_add(1);
+            self.ivars().ticks.set(n);
+            let shown = PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| p.popover.isShown()));
+            if shown || n.is_multiple_of(2) {
+                self.refresh();
+            }
         }
     }
 );
+
+fn tag_of(sender: Option<&AnyObject>) -> u64 {
+    let tag: isize = match sender {
+        // SAFETY: the senders of these actions are always NSControls (they have `tag`).
+        Some(s) => unsafe { msg_send![s, tag] },
+        None => 0,
+    };
+    tag.max(0) as u64
+}
 
 impl MenuTarget {
     fn new(mtm: MainThreadMarker, state: State) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
         // SAFETY: NSObject's designated initializer on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn set_error(&self, msg: String) {
+        *self.ivars().last_error.lock().unwrap() = Some((msg, Instant::now()));
     }
 
     fn lid_mode(&self) -> LidMode {
@@ -194,27 +313,34 @@ impl MenuTarget {
         }
     }
 
-    /// Starts (or replaces) a session for `secs` (0 = until stopped) with the current
-    /// toggles, on a worker thread.
-    fn start_with(&self, secs: u64) {
-        let s = self.ivars();
+    fn display_policy(&self) -> DisplayPolicy {
+        if self.ivars().keep_display_on.get() {
+            DisplayPolicy::KeepOn
+        } else {
+            DisplayPolicy::MaySleep
+        }
+    }
+
+    /// Starts (or replaces) a session ending at `end` with the current toggles, on a
+    /// worker thread. "Until stopped" with C becomes the daemon cap.
+    fn start_end(&self, end: EndRequest) {
         let lid = self.lid_mode();
-        let end = match (secs, lid) {
-            (0, LidMode::NoSleep) => c_until_stopped(),
-            (0, _) => EndRequest::Indefinite,
-            (n, _) => EndRequest::For(n),
+        let end = match (end, lid) {
+            (EndRequest::Indefinite, LidMode::NoSleep) => c_until_stopped(),
+            (e, _) => e,
         };
-        let req = Request {
+        self.submit(Request {
             end,
-            display: if s.keep_display_on.get() {
-                DisplayPolicy::KeepOn
-            } else {
-                DisplayPolicy::MaySleep
-            },
+            display: self.display_policy(),
             lid,
             ..Request::default()
-        };
-        self.submit(req);
+        });
+        self.refresh();
+    }
+
+    fn stop(&self) {
+        let h = self.ivars().h.clone();
+        std::thread::spawn(move || h.stop());
     }
 
     /// Hands a request to the engine on a worker thread (a C grant can take seconds).
@@ -234,10 +360,10 @@ impl MenuTarget {
         });
     }
 
-    /// Re-applies the toggles to the active session. Everything else is kept as it was
-    /// started: the end condition (PID, app, deadline: the same absolute time) and any
-    /// custom guards from `awake start`.
-    fn reapply(&self) {
+    /// Re-submits the active session with the current toggles, after `edit`. Everything
+    /// else is kept as it was started: the end condition (PID, app, deadline: the same
+    /// absolute time) and any custom guards from `awake start`.
+    fn resubmit(&self, edit: impl FnOnce(&mut Request)) {
         let snap = self.ivars().h.snapshot();
         if snap.active
             && let Some(orig) = snap.request.as_ref()
@@ -249,6 +375,7 @@ impl MenuTarget {
                 awake_platform::clock::mono_now(),
                 wall,
             );
+            edit(&mut req);
             let lid = self.lid_mode();
             let c_pseudo = matches!(&req.end, EndRequest::Until { desc, .. } if desc.starts_with(C_UNTIL_STOPPED_DESC));
             if lid == LidMode::NoSleep && req.end == EndRequest::Indefinite {
@@ -257,18 +384,43 @@ impl MenuTarget {
                 req.end = EndRequest::Indefinite;
             }
             req.lid = lid;
-            req.display = if self.ivars().keep_display_on.get() {
-                DisplayPolicy::KeepOn
-            } else {
-                DisplayPolicy::MaySleep
-            };
+            req.display = self.display_policy();
             self.submit(req);
         }
         self.refresh();
     }
 
+    fn reapply(&self) {
+        self.resubmit(|_| {});
+    }
+
+    fn toggle_panel(&self) {
+        // The gear section always starts collapsed when the panel opens.
+        PANEL.with(|p| {
+            if let Some(p) = p.borrow().as_ref()
+                && !p.popover.isShown()
+            {
+                p.show_more.set(false);
+            }
+        });
+        self.refresh();
+        PANEL.with(|p| {
+            if let Some(p) = p.borrow().as_ref() {
+                p.toggle(self.mtm());
+            }
+        });
+    }
+
     fn refresh(&self) {
-        let snap = self.ivars().h.snapshot();
+        let mut snap = self.ivars().h.snapshot();
+        // The engine publishes a snapshot only on its ticks (every 5 s for a plain
+        // session), so `remaining_secs` can be seconds stale. Recompute it from the
+        // deadline for a live per-second countdown.
+        if snap.active
+            && let Some(d) = snap.request_deadline
+        {
+            snap.remaining_secs = Some(awake_platform::clock::mono_now().secs_until(d));
+        }
         let err = {
             let mut g = self.ivars().last_error.lock().unwrap();
             if g.as_ref()
@@ -279,7 +431,7 @@ impl MenuTarget {
             g.as_ref().map(|(m, _)| m.clone())
         };
         let busy = *self.ivars().busy.lock().unwrap();
-        MENU.with(|m| {
+        PANEL.with(|m| {
             if let Some(ui) = m.borrow().as_ref() {
                 ui.update(self, &snap, err.as_deref(), busy);
             }
@@ -287,24 +439,128 @@ impl MenuTarget {
     }
 }
 
-struct Ui {
+define_class!(
+    // SAFETY: NSView subclass that only overrides `isFlipped`.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AwakeFlippedView"]
+    struct FlippedView;
+
+    unsafe impl NSObjectProtocol for FlippedView {}
+
+    impl FlippedView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl FlippedView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSView's designated initializer on a freshly allocated instance.
+        unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, W, 100.0)] }
+    }
+}
+
+/// What the wheels currently say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picked {
+    /// The `∞` preset: until stopped.
+    Indefinite,
+    For(u64),
+    Until(u8, u8),
+}
+
+/// A label and an on/off switch on one row.
+struct Row {
+    label: Retained<NSTextField>,
+    sw: Retained<NSSwitch>,
+}
+
+impl Row {
+    fn set_hidden(&self, hidden: bool) {
+        self.label.setHidden(hidden);
+        self.sw.setHidden(hidden);
+    }
+    fn set_enabled(&self, on: bool) {
+        self.sw.setEnabled(on);
+        let c = if on {
+            NSColor::labelColor()
+        } else {
+            NSColor::disabledControlTextColor()
+        };
+        self.label.setTextColor(Some(&c));
+    }
+    fn set_on(&self, on: bool) {
+        self.sw.setState(if on {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+    }
+}
+
+/// Layout inputs; a change triggers a relayout (and a popover resize).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    active: bool,
+    more: bool,
+    lid_b: bool,
+    unreliable: bool,
+}
+
+struct Panel {
     item: Retained<NSStatusItem>,
-    _menu: Retained<NSMenu>,
-    status: Retained<NSMenuItem>,
-    display_on: Retained<NSMenuItem>,
-    lid_b: Retained<NSMenuItem>,
-    lid_c: Retained<NSMenuItem>,
-    unreliable: Retained<NSMenuItem>,
-    stop: Retained<NSMenuItem>,
-    details: Vec<Retained<NSMenuItem>>,
-    login: Retained<NSMenuItem>,
+    popover: Retained<NSPopover>,
+    root: Retained<FlippedView>,
+    icon: Retained<NSImageView>,
+    title: Retained<NSTextField>,
+    subtitle: Retained<NSTextField>,
+    progress: Retained<NSProgressIndicator>,
+    seps: [Retained<NSBox>; 3],
+    mode: Retained<NSSegmentedControl>,
+    wheel_a: Retained<WheelView>,
+    wheel_b: Retained<WheelView>,
+    /// ":" between the wheels in Until mode, empty in For mode.
+    colon: Retained<NSTextField>,
+    /// Captions under the wheels.
+    cap_a: Retained<NSTextField>,
+    cap_b: Retained<NSTextField>,
+    presets: Vec<Retained<NSButton>>,
+    extends: Vec<Retained<NSButton>>,
+    primary: Retained<NSButton>,
+    display_on: Row,
+    lid_b: Row,
+    lid_c: Row,
+    login: Row,
+    unreliable: Retained<NSTextField>,
+    footer: [Retained<NSButton>; 3],
+    details: Retained<NSTextField>,
+    /// The gear section (Open at login + status details) is expanded.
+    show_more: Cell<bool>,
+    /// The `∞` preset is selected (For mode); the wheels are faded.
+    infinite: Cell<bool>,
+    layout_key: Cell<Option<LayoutKey>>,
+    /// (end_wall, total seconds) of the session the progress bar measures.
+    total: Cell<(u64, u64)>,
     symbol: RefCell<String>,
+    header_symbol: RefCell<String>,
     activity: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     mtm: MainThreadMarker,
 }
 
 thread_local! {
-    static MENU: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
+}
+
+/// Panel width and side padding (points).
+const W: f64 = 288.0;
+const PAD: f64 = 16.0;
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
 fn ns(s: &str) -> Retained<NSString> {
@@ -331,143 +587,370 @@ fn icon_image(name: &str) -> Option<Retained<NSImage>> {
     };
     let img = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg))?;
     img.setAccessibilityDescription(Some(&ns("awake")));
+    img.setTemplate(true);
     Some(img)
 }
 
-fn item(
-    mtm: MainThreadMarker,
-    title: &str,
-    action: Option<Sel>,
-    target: &MenuTarget,
-) -> Retained<NSMenuItem> {
-    // SAFETY: plain initializer; `action` is a selector MenuTarget implements.
-    let it = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &ns(title),
-            action,
-            &ns(""),
-        )
-    };
-    if action.is_some() {
-        // SAFETY: the target is retained for the life of the process (leaked below).
-        unsafe { it.setTarget(Some(target)) };
-    } else {
-        it.setEnabled(false);
+fn label(mtm: MainThreadMarker, text: &str, size: f64, secondary: bool) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&ns(text), mtm);
+    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    if secondary {
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
     }
-    it
+    l
 }
 
-fn set_checked(it: &NSMenuItem, on: bool) {
-    it.setState(if on {
-        NSControlStateValueOn
+fn button(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Sel,
+    target: &MenuTarget,
+    tag: u64,
+) -> Retained<NSButton> {
+    // SAFETY: `action` is a selector MenuTarget implements; the target lives for the
+    // whole process (leaked in `run`).
+    let b = unsafe {
+        NSButton::buttonWithTitle_target_action(&ns(title), Some(target), Some(action), mtm)
+    };
+    b.setTag(tag as isize);
+    b
+}
+
+fn switch(mtm: MainThreadMarker, action: Sel, target: &MenuTarget) -> Retained<NSSwitch> {
+    let sw = NSSwitch::initWithFrame(NSSwitch::alloc(mtm), rect(0.0, 0.0, 38.0, 22.0));
+    sw.setControlSize(NSControlSize::Small);
+    // SAFETY: as in `button`.
+    unsafe {
+        sw.setTarget(Some(target));
+        sw.setAction(Some(action));
+    }
+    sw
+}
+
+fn separator(mtm: MainThreadMarker) -> Retained<NSBox> {
+    let b = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, 0.0, W, 1.0));
+    b.setBoxType(NSBoxType::Separator);
+    b
+}
+
+/// `2:05:09` (or `5:09` under an hour).
+fn countdown(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
     } else {
-        NSControlStateValueOff
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Current local hour and minute.
+fn local_hm() -> (i32, i32) {
+    let s = localtime::hm_string(localtime::now_unix());
+    let mut it = s.split(':').map(|p| p.parse::<i32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+fn wheel_changed() {
+    PANEL.with(|p| {
+        if let Some(p) = p.borrow().as_ref() {
+            // Turning a wheel leaves `∞`.
+            p.set_infinite(false);
+            p.update_primary_title();
+        }
     });
 }
 
-fn yn(v: Option<bool>) -> &'static str {
-    match v {
-        Some(true) => "yes",
-        Some(false) => "no",
-        None => "n/a",
-    }
-}
-
-impl Ui {
-    fn build(mtm: MainThreadMarker, target: &MenuTarget) -> Ui {
+impl Panel {
+    fn build(mtm: MainThreadMarker, target: &MenuTarget) -> Panel {
         let bar = NSStatusBar::systemStatusBar();
-        // NSVariableStatusItemLength = -1 (sent directly to avoid the CGFloat feature).
+        // NSVariableStatusItemLength = -1.
         // SAFETY: statusItemWithLength: takes a CGFloat (f64 on arm64) and returns +0.
         let status_item: Retained<NSStatusItem> =
             unsafe { msg_send![&bar, statusItemWithLength: -1.0f64] };
-        let menu = NSMenu::new(mtm);
-        menu.setAutoenablesItems(false);
-
-        let status = item(mtm, "Awake", None, target);
-        menu.addItem(&status);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-
-        let keep = item(mtm, "Keep awake", None, target);
-        keep.setEnabled(true);
-        let sub = NSMenu::new(mtm);
-        sub.setAutoenablesItems(false);
-        for (title, secs) in DURATIONS {
-            let it = item(mtm, title, Some(sel!(awKeep:)), target);
-            it.setTag(secs as isize);
-            sub.addItem(&it);
+        if let Some(b) = status_item.button(mtm) {
+            // SAFETY: as in `button`.
+            unsafe {
+                b.setTarget(Some(target));
+                b.setAction(Some(sel!(awClick:)));
+            }
+            b.sendActionOn(NSEventMask(
+                NSEventMask::LeftMouseUp.0 | NSEventMask::RightMouseUp.0,
+            ));
         }
-        keep.setSubmenu(Some(&sub));
-        menu.addItem(&keep);
 
-        menu.addItem(&item(
-            mtm,
-            "Turn display off now",
-            Some(sel!(awDisplayOff:)),
-            target,
-        ));
-        let display_on = item(
-            mtm,
-            "Keep display on",
-            Some(sel!(awToggleDisplayOn:)),
-            target,
-        );
-        menu.addItem(&display_on);
-        let lid_b = item(mtm, "Lid-closed mode", Some(sel!(awToggleLidB:)), target);
-        menu.addItem(&lid_b);
-        let lid_c = item(
-            mtm,
-            "Lid-closed: block all sleep (needs awaked)",
-            Some(sel!(awToggleLidC:)),
-            target,
-        );
-        menu.addItem(&lid_c);
-        let unreliable = item(
-            mtm,
-            "Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked).",
-            None,
-            target,
-        );
-        unreliable.setHidden(true);
-        menu.addItem(&unreliable);
-        let stop = item(mtm, "Stop", Some(sel!(awStop:)), target);
-        menu.addItem(&stop);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let root = FlippedView::new(mtm);
+        let icon = NSImageView::new(mtm);
+        let title = label(mtm, "", 13.0, false);
+        let subtitle = label(mtm, "", 11.0, true);
+        let progress = NSProgressIndicator::new(mtm);
+        progress.setStyle(NSProgressIndicatorStyle::Bar);
+        progress.setIndeterminate(false);
+        progress.setControlSize(NSControlSize::Small);
+        progress.setMinValue(0.0);
+        progress.setMaxValue(1.0);
 
-        let det = item(mtm, "Details", None, target);
-        det.setEnabled(true);
-        let dsub = NSMenu::new(mtm);
-        dsub.setAutoenablesItems(false);
-        let details: Vec<_> = (0..7).map(|_| item(mtm, "", None, target)).collect();
-        for d in &details {
-            dsub.addItem(d);
+        let labels = NSArray::from_retained_slice(&[ns("For"), ns("Until")]);
+        // SAFETY: as in `button`.
+        let mode = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &labels,
+                NSSegmentSwitchTracking::SelectOne,
+                Some(target),
+                Some(sel!(awMode:)),
+                mtm,
+            )
+        };
+        mode.setSelectedSegment(0);
+
+        let wheel_a = WheelView::new(mtm, rect(0.0, 0.0, 60.0, 90.0), 24, 1, false, wheel_changed);
+        let wheel_b = WheelView::new(mtm, rect(0.0, 0.0, 60.0, 90.0), 12, 5, true, wheel_changed);
+        wheel_a.set_value(1);
+        let colon = label(mtm, "", 22.0, true);
+        colon.setAlignment(NSTextAlignment::Center);
+        let cap_a = label(mtm, "hours", 11.0, true);
+        let cap_b = label(mtm, "minutes", 11.0, true);
+        cap_a.setAlignment(NSTextAlignment::Center);
+        cap_b.setAlignment(NSTextAlignment::Center);
+
+        let chip = |t: &str, act: Sel, tag: u64| {
+            let b = button(mtm, t, act, target, tag);
+            b.setBezelStyle(NSBezelStyle::Push);
+            b.setControlSize(NSControlSize::Small);
+            b
+        };
+        let presets: Vec<_> = PRESETS
+            .iter()
+            .map(|(t, s)| chip(t, sel!(awPreset:), *s))
+            .collect();
+        let extends: Vec<_> = EXTENDS
+            .iter()
+            .map(|(t, s)| chip(t, sel!(awExtend:), *s))
+            .collect();
+        let primary = button(mtm, "Keep awake", sel!(awPrimary:), target, 0);
+        primary.setBezelStyle(NSBezelStyle::Push);
+        primary.setControlSize(NSControlSize::Large);
+        primary.setKeyEquivalent(&ns("\r"));
+
+        let row = |text: &str, act: Sel| Row {
+            label: label(mtm, text, 13.0, false),
+            sw: switch(mtm, act, target),
+        };
+        let display_on = row("Keep display on", sel!(awToggleDisplayOn:));
+        let lid_b = row("Lid-closed mode", sel!(awToggleLidB:));
+        let lid_c = row("Lid closed: block all sleep", sel!(awToggleLidC:));
+        let login = row("Open at login", sel!(awLogin:));
+        let unreliable = NSTextField::wrappingLabelWithString(
+            &ns("Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."),
+            mtm,
+        );
+        unreliable.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        unreliable.setTextColor(Some(&NSColor::systemOrangeColor()));
+
+        let foot = |t: &str, act: Sel| {
+            let b = button(mtm, t, act, target, 0);
+            b.setBordered(false);
+            b.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+            b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            b
+        };
+        let gear = foot("", sel!(awDetails:));
+        gear.setImage(icon_image("gearshape").as_deref());
+        gear.setToolTip(Some(&ns("Settings and details")));
+        let footer = [
+            foot("Display off", sel!(awDisplayOff:)),
+            gear,
+            foot("Quit", sel!(awQuit:)),
+        ];
+        let details = NSTextField::wrappingLabelWithString(&ns(""), mtm);
+        details.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        details.setTextColor(Some(&NSColor::secondaryLabelColor()));
+
+        let seps = [separator(mtm), separator(mtm), separator(mtm)];
+        let views: Vec<&NSView> = [
+            &**icon as &NSView,
+            &title,
+            &subtitle,
+            &progress,
+            &mode,
+            &wheel_a,
+            &wheel_b,
+            &colon,
+            &cap_a,
+            &cap_b,
+            &primary,
+            &unreliable,
+            &details,
+        ]
+        .into_iter()
+        .chain(seps.iter().map(|s| &***s as &NSView))
+        .chain(
+            presets
+                .iter()
+                .chain(extends.iter())
+                .map(|b| &***b as &NSView),
+        )
+        .chain(footer.iter().map(|b| &***b as &NSView))
+        .chain(
+            [&display_on, &lid_b, &lid_c, &login]
+                .into_iter()
+                .flat_map(|r| [&**r.label as &NSView, &***r.sw as &NSView]),
+        )
+        .collect();
+        for v in views {
+            root.addSubview(v);
         }
-        det.setSubmenu(Some(&dsub));
-        menu.addItem(&det);
 
-        let login = item(mtm, "Open at login", Some(sel!(awLogin:)), target);
-        menu.addItem(&login);
-        menu.addItem(&item(mtm, "Quit", Some(sel!(awQuit:)), target));
-        status_item.setMenu(Some(&menu));
+        let vc = NSViewController::new(mtm);
+        vc.setView(&root);
+        let popover = NSPopover::new(mtm);
+        popover.setBehavior(NSPopoverBehavior::Transient);
+        popover.setAnimates(true);
+        popover.setContentViewController(Some(&vc));
 
-        Ui {
+        Panel {
             item: status_item,
-            _menu: menu,
-            status,
+            popover,
+            root,
+            icon,
+            title,
+            subtitle,
+            progress,
+            seps,
+            mode,
+            wheel_a,
+            wheel_b,
+            colon,
+            cap_a,
+            cap_b,
+            presets,
+            extends,
+            primary,
             display_on,
             lid_b,
             lid_c,
-            unreliable,
-            stop,
-            details,
             login,
+            unreliable,
+            footer,
+            details,
+            show_more: Cell::new(false),
+            infinite: Cell::new(false),
+            layout_key: Cell::new(None),
+            total: Cell::new((0, 0)),
             symbol: RefCell::new(String::new()),
+            header_symbol: RefCell::new(String::new()),
             activity: RefCell::new(None),
             mtm,
         }
     }
 
-    fn set_symbol(&self, name: &str) {
+    fn toggle(&self, mtm: MainThreadMarker) {
+        if self.popover.isShown() {
+            // SAFETY: performClose: accepts a nil sender.
+            unsafe { self.popover.performClose(None) };
+            return;
+        }
+        let Some(button) = self.item.button(mtm) else {
+            return;
+        };
+        // A right-click does not activate an accessory app, and an inactive popover draws
+        // every control greyed out (no accent colours). Activate the app and make the
+        // popover key so it renders as active straight away.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        self.popover.showRelativeToRect_ofView_preferredEdge(
+            button.bounds(),
+            &button,
+            NSRectEdge::MinY,
+        );
+        if let Some(w) = self.root.window() {
+            w.makeKeyAndOrderFront(None);
+        }
+    }
+
+    fn until_mode(&self) -> bool {
+        self.mode.selectedSegment() == 1
+    }
+
+    fn picked(&self) -> Picked {
+        let (a, b) = (self.wheel_a.value(), self.wheel_b.value());
+        if self.infinite.get() && !self.until_mode() {
+            Picked::Indefinite
+        } else if self.until_mode() {
+            Picked::Until(a as u8, b as u8)
+        } else {
+            Picked::For(a as u64 * 3600 + b as u64 * 60)
+        }
+    }
+
+    fn set_infinite(&self, on: bool) {
+        self.infinite.set(on);
+        self.wheel_a.set_dimmed(on);
+        self.wheel_b.set_dimmed(on);
+    }
+
+    /// A preset sets the wheels (switching to For mode) without starting anything.
+    /// `∞` (0) fades the wheels instead.
+    fn apply_preset(&self, secs: u64) {
+        if self.until_mode() {
+            self.mode.setSelectedSegment(0);
+            self.mode_changed();
+        }
+        if secs == 0 {
+            self.set_infinite(true);
+        } else {
+            self.set_infinite(false);
+            self.wheel_a.set_value((secs / 3600) as i32);
+            self.wheel_b.set_value((secs / 60 % 60) as i32);
+        }
+        self.update_primary_title();
+    }
+
+    fn mode_changed(&self) {
+        self.set_infinite(false);
+        if self.until_mode() {
+            // Default: one hour from now, rounded up to 5 minutes.
+            let (h, m) = local_hm();
+            let total = h * 60 + m + 60 + 4;
+            self.wheel_a.set_value((total / 60) % 24);
+            self.wheel_b.set_value(total % 60 / 5 * 5);
+            self.wheel_a.set_pad2(true);
+            self.colon.setStringValue(&ns(":"));
+        } else {
+            self.wheel_a.set_pad2(false);
+            self.wheel_a.set_value(1);
+            self.wheel_b.set_value(0);
+            self.colon.setStringValue(&ns(""));
+        }
+        self.update_primary_title();
+    }
+
+    fn update_primary_title(&self) {
+        // Highlight the preset that matches the picker.
+        let picked = self.picked();
+        for b in &self.presets {
+            let tag = b.tag() as u64;
+            let on = match picked {
+                Picked::Indefinite => tag == 0,
+                Picked::For(s) => s > 0 && tag == s,
+                Picked::Until(..) => false,
+            };
+            let accent = on.then(NSColor::controlAccentColor);
+            b.setBezelColor(accent.as_deref());
+        }
+        if self.primary.title().to_string() == "Stop" {
+            return;
+        }
+        let (t, ok) = match picked {
+            Picked::Indefinite => ("Keep awake until stopped".to_string(), true),
+            Picked::For(0) => ("Pick a duration".to_string(), false),
+            Picked::For(s) => (format!("Keep awake for {}", format_duration(s)), true),
+            Picked::Until(h, m) => (format!("Keep awake until {h:02}:{m:02}"), true),
+        };
+        self.primary.setTitle(&ns(&t));
+        self.primary.setEnabled(ok);
+    }
+
+    fn set_status_icon(&self, name: &str) {
         if *self.symbol.borrow() == name {
             return;
         }
@@ -475,7 +958,6 @@ impl Ui {
         if let Some(button) = self.item.button(self.mtm) {
             match icon_image(name) {
                 Some(img) => {
-                    img.setTemplate(true);
                     button.setImage(Some(&img));
                     button.setTitle(&ns(""));
                 }
@@ -484,42 +966,269 @@ impl Ui {
         }
     }
 
+    fn set_header_icon(&self, name: &str) {
+        if *self.header_symbol.borrow() == name {
+            return;
+        }
+        *self.header_symbol.borrow_mut() = name.to_string();
+        self.icon.setImage(icon_image(name).as_deref());
+    }
+
+    fn layout(&self, key: LayoutKey) {
+        let inner = W - 2.0 * PAD;
+        let mut y = 14.0;
+        // Header.
+        self.icon.setFrame(rect(PAD, y + 4.0, 26.0, 22.0));
+        if key.active {
+            self.title
+                .setFrame(rect(PAD + 38.0, y - 4.0, inner - 38.0, 30.0));
+            self.subtitle
+                .setFrame(rect(PAD + 38.0, y + 26.0, inner - 38.0, 16.0));
+            y += 48.0;
+            self.progress.setHidden(false);
+            self.progress.setFrame(rect(PAD, y, inner, 8.0));
+            y += 16.0;
+        } else {
+            self.title.setFrame(rect(PAD + 38.0, y, inner - 38.0, 18.0));
+            self.subtitle
+                .setFrame(rect(PAD + 38.0, y + 18.0, inner - 38.0, 16.0));
+            self.progress.setHidden(true);
+            y += 44.0;
+        }
+        self.seps[0].setFrame(rect(PAD, y, inner, 1.0));
+        y += 12.0;
+
+        // Time picker (idle only).
+        let idle = !key.active;
+        for v in [
+            &**self.mode as &NSView,
+            &self.wheel_a,
+            &self.wheel_b,
+            &self.colon,
+            &self.cap_a,
+            &self.cap_b,
+        ] {
+            v.setHidden(!idle);
+        }
+        if idle {
+            let mw = 150.0;
+            self.mode.setFrame(rect((W - mw) / 2.0, y, mw, 24.0));
+            y += 34.0;
+            // Same positions in For and Until mode: [h] [m] centred, captions underneath,
+            // and a ":" in the gap that only Until mode fills.
+            let (ww, gap) = (64.0, 28.0);
+            let xa = (W - 2.0 * ww - gap) / 2.0;
+            let xb = xa + ww + gap;
+            self.wheel_a.setFrame(rect(xa, y, ww, 90.0));
+            self.wheel_b.setFrame(rect(xb, y, ww, 90.0));
+            self.colon.setFrame(rect(xa + ww, y + 29.0, gap, 30.0));
+            self.cap_a
+                .setFrame(rect(xa - 10.0, y + 93.0, ww + 20.0, 15.0));
+            self.cap_b
+                .setFrame(rect(xb - 10.0, y + 93.0, ww + 20.0, 15.0));
+            y += 118.0;
+        }
+
+        // Presets (idle) or extend buttons (active).
+        let (show, hide) = if idle {
+            (&self.presets, &self.extends)
+        } else {
+            (&self.extends, &self.presets)
+        };
+        for b in hide {
+            b.setHidden(true);
+        }
+        let n = show.len() as f64;
+        let gap = 6.0;
+        let bw = (inner - gap * (n - 1.0)) / n;
+        for (i, b) in show.iter().enumerate() {
+            b.setHidden(false);
+            b.setFrame(rect(PAD + i as f64 * (bw + gap), y, bw, 24.0));
+        }
+        y += 34.0;
+        self.primary.setFrame(rect(PAD, y, inner, 32.0));
+        y += 44.0;
+        self.seps[1].setFrame(rect(PAD, y, inner, 1.0));
+        y += 10.0;
+
+        // Switch rows.
+        let mut place = |r: &Row, visible: bool| {
+            r.set_hidden(!visible);
+            if visible {
+                r.label.setFrame(rect(PAD, y + 3.0, inner - 50.0, 18.0));
+                r.sw.setFrame(rect(W - PAD - 36.0, y + 2.0, 36.0, 20.0));
+                y += 28.0;
+            }
+        };
+        place(&self.display_on, true);
+        place(&self.lid_b, key.lid_b);
+        place(&self.lid_c, true);
+        self.unreliable.setHidden(!key.unreliable);
+        if key.unreliable {
+            self.unreliable.setFrame(rect(PAD, y, inner, 30.0));
+            y += 34.0;
+        }
+        y += 2.0;
+        self.seps[2].setFrame(rect(PAD, y, inner, 1.0));
+        y += 6.0;
+
+        // Footer: Display off · gear · Quit.
+        let fw = inner / 3.0;
+        for (i, b) in self.footer.iter().enumerate() {
+            b.setFrame(rect(PAD + i as f64 * fw, y, fw, 22.0));
+        }
+        y += 26.0;
+
+        // Gear section: one-time settings, then the status details.
+        let more = key.more;
+        let mut place = |r: &Row, visible: bool| {
+            r.set_hidden(!visible);
+            if visible {
+                r.label.setFrame(rect(PAD, y + 3.0, inner - 50.0, 18.0));
+                r.sw.setFrame(rect(W - PAD - 36.0, y + 2.0, 36.0, 20.0));
+                y += 28.0;
+            }
+        };
+        place(&self.login, more);
+        self.details.setHidden(!more);
+        if more {
+            y += 2.0;
+            self.details.setFrame(rect(PAD, y, inner, 7.0 * 15.0));
+            y += 7.0 * 15.0 + 6.0;
+        }
+        y += 8.0;
+
+        self.root.setFrameSize(NSSize::new(W, y));
+        self.popover.setContentSize(NSSize::new(W, y));
+    }
+
     fn update(&self, target: &MenuTarget, s: &Snapshot, err: Option<&str>, busy: bool) {
         let st = target.ivars();
-        // Status line.
-        let line = match (err, busy) {
-            (Some(e), _) => format!("⚠ {e}"),
-            (None, true) => "Awake — starting…".to_string(),
-            (None, false) if s.active => {
-                let mut l = format!("Awake — {}", s.status_line());
-                if let Some(w) = s.end_wall
-                    && s.remaining_secs.is_some()
-                {
-                    l.push_str(&format!(" (ends {})", localtime::hm_string(w as i64)));
-                }
-                if s.end_desc.contains("daemon cap") {
-                    l.push_str(" · daemon cap");
-                }
-                l
-            }
-            (None, false) => format!("Awake — {}", s.status_line()),
+        let b_compiled = crate::bowner::compiled_in();
+        let key = LayoutKey {
+            active: s.active,
+            more: self.show_more.get(),
+            lid_b: b_compiled,
+            unreliable: s.lid_unreliable || (b_compiled && s.b_unavailable.is_some()),
         };
-        self.status.setTitle(&ns(&line));
+        if self.layout_key.get() != Some(key) {
+            self.layout_key.set(Some(key));
+            self.layout(key);
+        }
 
-        // Icon.
+        // Status item icon and tooltip.
         let lid_active = s.active && s.lid != "off";
         let warn =
             s.warning.is_some() || err.is_some() || (s.active && s.lid == "b" && s.lid_unreliable);
-        let sym = if warn {
-            "exclamationmark.triangle"
-        } else if lid_active {
+        let cup = if lid_active {
             ICON_CUP_LID
         } else if s.active {
             ICON_CUP_ACTIVE
         } else {
             ICON_CUP_IDLE
         };
-        self.set_symbol(sym);
+        self.set_status_icon(if warn {
+            "exclamationmark.triangle"
+        } else {
+            cup
+        });
+        self.set_header_icon(cup);
+        if let Some(b) = self.item.button(self.mtm) {
+            let tip = if s.active {
+                format!("awake — {}", s.status_line())
+            } else {
+                "awake — off · click to keep awake, right-click for options".to_string()
+            };
+            b.setToolTip(Some(&ns(&tip)));
+        }
+
+        // Header.
+        let power = match (s.power_source.as_str(), s.battery_pct) {
+            ("battery", Some(p)) => format!("Battery {p} % · on battery"),
+            ("ac", Some(p)) => format!("Battery {p} % · on AC"),
+            ("ac", None) => "On AC (no battery)".to_string(),
+            _ => "Power: unknown".to_string(),
+        };
+        if s.active {
+            // SAFETY: reading AppKit's constant font weight.
+            let weight = unsafe { NSFontWeightSemibold };
+            self.title
+                .setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+                    24.0, weight,
+                )));
+            let disp = DisplayPolicy::parse(&s.display)
+                .map(|d| d.describe())
+                .unwrap_or("display may sleep");
+            let (big, mut sub) = match (s.remaining_secs, s.end_wall) {
+                (Some(r), Some(w)) => (
+                    countdown(r),
+                    format!("left · ends {} · {disp}", localtime::hm_string(w as i64)),
+                ),
+                (Some(r), None) => (countdown(r), format!("left · {disp}")),
+                _ => ("Until stopped".to_string(), disp.to_string()),
+            };
+            if s.end_desc.contains("daemon cap") {
+                sub.push_str(" · daemon cap");
+            }
+            if s.lid == "c" {
+                sub.push_str(" · lid closed OK");
+            }
+            self.title.setStringValue(&ns(&big));
+            self.subtitle.setStringValue(&ns(&sub));
+            // Progress: remaining fraction of the session as first seen.
+            match (s.remaining_secs, s.end_wall) {
+                (Some(r), Some(w)) => {
+                    let (tw, mut tot) = self.total.get();
+                    if tw != w || r > tot {
+                        tot = r.max(1);
+                        self.total.set((w, tot));
+                    }
+                    self.progress.setHidden(false);
+                    self.progress.setDoubleValue(r as f64 / tot as f64);
+                }
+                _ => self.progress.setHidden(true),
+            }
+        } else {
+            self.title
+                .setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+            self.title.setStringValue(&ns("Not keeping awake"));
+            let sub = if s.thermal == "nominal" {
+                power.clone()
+            } else {
+                format!("{power} · thermal {}", s.thermal)
+            };
+            self.subtitle.setStringValue(&ns(&sub));
+        }
+        let (sub_text, red) = match (err, busy) {
+            (Some(e), _) => (Some(format!("⚠ {e}")), true),
+            (None, true) => (Some("starting…".to_string()), false),
+            _ => (None, false),
+        };
+        if let Some(t) = sub_text {
+            self.subtitle.setStringValue(&ns(&t));
+        }
+        let c = if red {
+            NSColor::systemRedColor()
+        } else {
+            NSColor::secondaryLabelColor()
+        };
+        self.subtitle.setTextColor(Some(&c));
+
+        // Primary button.
+        if s.active {
+            self.primary.setTitle(&ns("Stop"));
+            self.primary.setEnabled(true);
+            self.primary.setBezelColor(Some(&NSColor::systemRedColor()));
+        } else {
+            if self.primary.title().to_string() == "Stop" {
+                self.primary.setTitle(&ns(""));
+            }
+            self.primary.setBezelColor(None);
+            self.update_primary_title();
+        }
+        for b in &self.extends {
+            b.setEnabled(s.remaining_secs.is_some());
+        }
 
         // Toggles reflect the active session if there is one, else the preferences.
         if s.active {
@@ -527,72 +1236,64 @@ impl Ui {
             st.lid_b.set(s.lid == "b");
             st.lid_c.set(s.lid == "c");
         }
-        set_checked(&self.display_on, st.keep_display_on.get());
-        set_checked(&self.lid_b, st.lid_b.get());
-        set_checked(&self.lid_c, st.lid_c.get());
-
-        let b_compiled = crate::bowner::compiled_in();
-        self.lid_b.setHidden(!b_compiled);
+        self.display_on.set_on(st.keep_display_on.get());
+        self.lid_b.set_on(st.lid_b.get());
+        self.lid_c.set_on(st.lid_c.get());
+        self.login.set_on(setup::login_item_installed());
         self.lid_b
-            .setEnabled(b_compiled && (s.b_unavailable.is_none() || st.lid_b.get()));
+            .set_enabled(b_compiled && (s.b_unavailable.is_none() || st.lid_b.get()));
         if let Some(r) = &s.b_unavailable {
-            self.lid_b.setToolTip(Some(&ns(r)));
+            self.lid_b.sw.setToolTip(Some(&ns(r)));
         }
-        self.lid_c.setEnabled(s.daemon_installed || st.lid_c.get());
-        self.lid_c.setToolTip(Some(&ns(if s.daemon_installed {
-            "mechanism C via awaked"
+        self.lid_c.set_enabled(s.daemon_installed || st.lid_c.get());
+        let c_tip = ns(if s.daemon_installed {
+            "Keeps the Mac awake with the lid closed (mechanism C via awaked)"
         } else {
-            "install with: sudo awake daemon install"
-        })));
-        self.unreliable
-            .setHidden(!(s.lid_unreliable || (b_compiled && s.b_unavailable.is_some())));
-        self.stop.setEnabled(s.active);
-        set_checked(&self.login, setup::login_item_installed());
+            "Install the daemon first: sudo awake daemon install"
+        });
+        self.lid_c.sw.setToolTip(Some(&c_tip));
+        self.lid_c.label.setToolTip(Some(&c_tip));
 
         // Details.
-        let power = match (s.power_source.as_str(), s.battery_pct) {
-            ("battery", Some(p)) => format!("Battery {p} % · on battery"),
-            ("ac", Some(p)) => format!("Battery {p} % · on AC"),
-            ("ac", None) => "On AC (no battery)".to_string(),
-            _ => "Power: unknown".to_string(),
-        };
-        let lid = match s.lid_closed {
-            Some(true) => "closed",
-            Some(false) => "open",
-            None => "n/a",
-        };
-        let texts = [
-            power,
-            format!("Thermal: {}", s.thermal),
-            format!("Lid: {lid} · Desktop mode: {}", yn(s.desktop_mode)),
-            format!(
-                "B asserted by awake: {}",
-                if s.b_asserted { "yes" } else { "no" }
-            ),
-            format!(
-                "SleepDisabled: {} (persisted {})",
-                match s.sleep_disabled_live {
-                    Some(true) => "1",
-                    Some(false) => "0",
-                    None => "?",
-                },
-                s.sleep_disabled_persisted
-            ),
-            format!("Unexpected sleeps this session: {}", s.unexpected_sleeps),
-            match s.cooldown_secs {
-                Some(c) => format!("Thermal cooldown: {} left", format_duration(c)),
-                None => format!(
-                    "Mechanism: {}",
-                    if s.active {
-                        s.mechanism.as_str()
-                    } else {
-                        "none"
-                    }
+        if self.show_more.get() {
+            let lid = match s.lid_closed {
+                Some(true) => "closed",
+                Some(false) => "open",
+                None => "n/a",
+            };
+            let yn = |v: Option<bool>| match v {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "n/a",
+            };
+            let lines = [
+                power,
+                format!("Thermal: {}", s.thermal),
+                format!("Lid: {lid} · Desktop mode: {}", yn(s.desktop_mode)),
+                format!("B asserted by awake: {}", yn(Some(s.b_asserted))),
+                format!(
+                    "SleepDisabled: {} (persisted {})",
+                    match s.sleep_disabled_live {
+                        Some(true) => "1",
+                        Some(false) => "0",
+                        None => "?",
+                    },
+                    s.sleep_disabled_persisted
                 ),
-            },
-        ];
-        for (it, t) in self.details.iter().zip(texts.iter()) {
-            it.setTitle(&ns(t));
+                format!("Unexpected sleeps this session: {}", s.unexpected_sleeps),
+                match s.cooldown_secs {
+                    Some(c) => format!("Thermal cooldown: {} left", format_duration(c)),
+                    None => format!(
+                        "Mechanism: {}",
+                        if s.active {
+                            s.mechanism.as_str()
+                        } else {
+                            "none"
+                        }
+                    ),
+                },
+            ];
+            self.details.setStringValue(&ns(&lines.join("\n")));
         }
 
         // App Nap: hold an activity while a session is active. UserInitiated would also
@@ -653,34 +1354,30 @@ pub fn run() -> i32 {
             lid_c: Cell::new(false),
             last_error: Arc::new(Mutex::new(None)),
             busy: Arc::new(Mutex::new(false)),
+            ticks: Cell::new(0),
         },
     );
-    let ui = Ui::build(mtm, &target);
-    MENU.with(|m| *m.borrow_mut() = Some(ui));
+    let panel = Panel::build(mtm, &target);
+    PANEL.with(|m| *m.borrow_mut() = Some(panel));
     target.refresh();
     // SAFETY: valid target and selector; the timer is retained by the run loop.
     let _timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-            1.0,
+            0.5,
             &target,
             sel!(awTick:),
             None,
             true,
         )
     };
-    // Debug builds only: open the menu once at startup (screenshots / manual checks).
+    // Debug builds only: open the panel once at startup (screenshots / manual checks).
     #[cfg(debug_assertions)]
     if std::env::var("AWAKE_DEBUG_OPEN_MENU").is_ok() {
-        MENU.with(|m| {
-            if let Some(ui) = m.borrow().as_ref()
-                && let Some(button) = ui.item.button(mtm)
-            {
-                let none: Option<&AnyObject> = None;
-                // SAFETY: performClick: is an NSControl action; the button is retained by
-                // the status item for the life of the process.
-                let _: () = unsafe { msg_send![&*button, performSelector: sel!(performClick:), withObject: none, afterDelay: 1.0f64] };
-            }
-        });
+        let none: Option<&AnyObject> = None;
+        // SAFETY: awShowPanel: is implemented by MenuTarget, which lives for the process.
+        let _: () = unsafe {
+            msg_send![&*target, performSelector: sel!(awShowPanel:), withObject: none, afterDelay: 1.0f64]
+        };
     }
     // The target lives for the whole process.
     std::mem::forget(target);

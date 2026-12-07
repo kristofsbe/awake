@@ -20,8 +20,8 @@ libc.workspace = true
 awake-core.workspace = true
 awake-platform.workspace = true
 objc2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSData", "NSString", "NSObject", "NSProcessInfo", "NSTimer", "NSDate", "NSRunLoop"] }
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSView", "NSMenu", "NSMenuItem", "NSImage"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSString", "NSObject", "NSProcessInfo", "NSTimer", "NSDate", "NSRunLoop"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSView", "NSMenu", "NSMenuItem", "NSImage", "objc2-core-foundation", "NSAttributedString", "NSBezierPath", "NSBox", "NSColor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImageView", "NSPopover", "NSProgressIndicator", "NSSegmentedControl", "NSStringDrawing", "NSSwitch", "NSText", "NSTextField", "NSViewController", "NSWindow"] }
 
 [lints]
 workspace = true

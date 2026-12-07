@@ -17,6 +17,8 @@ mod setup;
 mod snapshot;
 mod state;
 mod status;
+#[cfg(feature = "menubar")]
+mod wheel;
 
 use awake_core::agent_proto::Message;
 use awake_core::platform::Platform;

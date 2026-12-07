@@ -40,7 +40,7 @@ A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu b
 ### 1.2 Non-goals for v1
 - Remote control, Wake-on-LAN, scheduled wakes.
 - Automatic triggers (on AC, on Wi-Fi network X, when a display connects…), mouse jiggler, drive-alive, statistics, notifications.
-- A user config file, JSON output, Intel Macs, macOS older than 14, distribution to others.
+- A user config file, JSON output, Intel Macs, macOS older than 26, distribution to others.
 
 ---
 
@@ -177,7 +177,7 @@ awake/
 | Crate | Where | Why |
 |---|---|---|
 | `libc` | sys, platform, awake, awaked | `getpeereid`, `getsockopt(LOCAL_PEERPID)`, `kqueue`, `posix_spawn`, `proc_*`, `flock`, `clock_gettime_nsec_np`, `localtime_r`/`mktime`, signals |
-| `objc2`, `objc2-foundation`, `objc2-app-kit` | `awake` with feature `menubar` only, minimal features enabled | NSStatusItem, NSMenu, NSTimer, `NSProcessInfo.beginActivityWithOptions` (prevents App Nap) |
+| `objc2`, `objc2-foundation`, `objc2-app-kit` | `awake` with feature `menubar` only, minimal features enabled | NSStatusItem, NSPopover (panel), NSTimer, `NSProcessInfo.beginActivityWithOptions` (prevents App Nap) |
 
 **Forbidden without an ADR:** async runtimes, `clap`, `serde`, `anyhow`/`thiserror`, logging crates, `core-foundation-rs`, `cocoa`, `tray-icon`/`muda`, and GUI frameworks (gpui is too heavy and has no native status item; "rune" is a scripting language, and the GUI project with that name is a 0.0.1 GPU stack). No dev-dependencies: tests are table-driven.
 
@@ -365,7 +365,7 @@ Only via `awaked`. The client holds A itself plus one lease over `awaked.sock`, 
 | `…/awake/c-active` (recovery marker) | root:wheel 0600 |
 | `…/awake/cooldown` | root:wheel 0644 |
 | `/var/run/awake/` (directory; `/private/var/run` itself is exempt from ancestor checks) | root:wheel 0755 |
-| `/var/run/awake/awaked.sock` | root:wheel 0666 (auth by `getpeereid` at accept) |
+| `/var/run/awake/awaked.sock` | allowed_uid:wheel 0600 (plus `getpeereid` check at accept) |
 | `/Library/Logs/awake/awaked.log` (truncated at 1 MiB) | root:wheel 0644 |
 
 **Installer** (`sudo awake daemon install`, or `scripts/install-daemon.sh`):
@@ -556,32 +556,34 @@ awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisab
 | Warning or unreliable | SF Symbol `exclamationmark.triangle` |
 
 - **App Nap:** while any session is active, hold `NSProcessInfo.processInfo.beginActivityWithOptions(NSActivityUserInitiated | NSActivityLatencyCritical, reason)`, and end it when idle.
-- **Threads:** the UI runs on the main thread and the engine thread is as in §6.3. A 1 s `NSTimer` refreshes the menu from the `Snapshot`. Quit runs the same path as Stop, then exits.
-- Menu:
+- **Threads:** the UI runs on the main thread and the engine thread is as in §6.3. A 0.5 s `NSTimer` refreshes the panel from the `Snapshot` (a hidden panel every other tick); the countdown is recomputed from the session's monotonic deadline, not the snapshot's `remaining`, because the engine publishes only on its own ticks (every 5 s for a plain session). Quit runs the same path as Stop, then exits.
+- **Clicks:** the status item button sends its action on left and right mouse-up. Left-click toggles: stop if a session is active, else start "until stopped" with the current toggles (C ⇒ daemon cap). Right-click or Control-click opens the panel. The button tooltip shows the status line.
+- **Panel:** an `NSPopover` (transient) with a hand-laid-out flipped `NSView`. Opening it activates the app and makes the popover key, so controls draw with accent colours from the start (an inactive popover draws them greyed out):
 
 ```
-Awake — 3h 12m left · display may sleep           (disabled status line)
+☕  Not keeping awake                     (active: 2:23:41 · "left · ends 13:31 · display may sleep")
+    Battery 64 % · on battery              (active: progress bar of the remaining fraction)
 ──────────
-Keep awake          ▸ 30 min · 1 h · 2 h · 4 h · 8 h · Until stopped
-Turn display off now
-☐ Keep display on
-☐ Lid-closed mode                                 (B; hidden/disabled if not validated)
-☐ Lid-closed: block all sleep (needs awaked)      (C; disabled if daemon missing; uses daemon cap if "Until stopped")
-Stop
+        [ For | Until ]                    (idle only)
+        ┌──┐    ┌──┐
+        │ 3│    │50│                       (scroll wheels; Until: [15] : [00], next occurrence;
+        └──┘    └──┘                        same positions in both modes)
+        hours  minutes
+[30m] [45m] [1h] [2h] [4h] [∞]             (set the picker; active: [+15m] [+30m] [+1h] [∞], applied now)
+[        Keep awake for 3h 50m        ]    (∞: "Keep awake until stopped"; active: [Stop])
 ──────────
-Details             ▸ Battery 64 % · on battery
-                      Thermal: nominal
-                      Lid: open · Desktop mode: no
-                      B asserted by awake: no
-                      SleepDisabled: 0 (persisted 0)
-                      Unexpected sleeps this session: 0
-                      Mechanism: A                (or A+B, A+C, none; or Thermal cooldown: <left>)
-☐ Open at login
-Quit
+Keep display on                    ( )
+Lid-closed mode                    ( )      (B; only if compiled in)
+Lid closed: block all sleep        ( )      (C; disabled if the daemon is missing)
+──────────
+ Display off         ⚙         Quit
+ (the gear, collapsed whenever the panel opens, expands: Open at login ( ), then 7 rows: power, thermal, lid/desktop mode, B asserted,
+  SleepDisabled live/persisted, unexpected sleeps, Mechanism A|A+B|A+C|none or Thermal cooldown)
 ```
 
-- Selecting "Until stopped" while C is checked ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the status line says so.
-- The 7th Details row shows `Mechanism: A`, `A+B`, `A+C`, or `none`, or `Thermal cooldown: <left>` while a thermal cooldown is active.
+- Wheels (`wheel.rs`): five visible values, the selection in a band; precise (trackpad) scrolling steps every 14 pt, a mouse wheel one step per notch; values wrap. *For*: 0–23 h and 0–55 min in 5-minute steps. *Until*: defaults to one hour from now, rounded to 5 minutes, and resolves with `resolve_local_hm` like `--until`.
+- Presets switch to *For* and set the wheels; the matching preset is highlighted (accent bezel). `∞` fades the wheels and the button starts "until stopped"; stepping a wheel or switching to *Until* clears it.
+- `∞` while C is on ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the panel says "daemon cap". Extend buttons re-submit the session as `For(remaining + n)` (`∞`: until stopped), keeping the other request fields.
 
 ---
 

@@ -6,6 +6,11 @@
 - Menu bar icon: bundled minimalist cup (no saucer) template images: outline when idle,
   filled when active, filled with the base split off by a gap in lid-closed mode. Replaces
   the SF Symbols cup-and-saucer and laptop.
+- Menu bar: left-click the icon toggles "until stopped"; right-click or Control-click opens a
+  new panel (`NSPopover`) replacing the menu: For/Until scroll wheels (hours and 5-minute steps,
+  or a clock time), presets `30m` `45m` `1h` `2h` `4h` `∞` that set the picker, a live countdown with progress and
+  `+15m` `+30m` `+1h` `∞` extend buttons while active, switches for the toggles, and a
+  gear that expands Open at login and the status details.
 - Minimum macOS is now 26 (the only version the bundled-SVG icon loading is tested on).
 
 ## 1.0.0 (2026-12-05, first build)
