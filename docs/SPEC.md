@@ -546,7 +546,7 @@ awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisab
 
 ## 11. Menu bar (`awake menubar`, feature `menubar`)
 
-- `NSApplication` with `NSApplicationActivationPolicyAccessory` (no Dock icon). The `NSStatusItem` image is a template image: one of three 22 × 18 pt SVGs in `crates/awake/assets/`, embedded in the binary with `include_bytes!` and loaded with `NSImage initWithData:`, or an SF Symbol via `NSImage imageWithSystemSymbolName:`. Tested on macOS 26 and later:
+- `NSApplication` with `NSApplicationActivationPolicyAccessory` (no Dock icon). The `NSStatusItem` image is a template image: one of three 21 × 18 pt SVGs in `crates/awake/assets/`, embedded in the binary with `include_bytes!` and loaded with `NSImage initWithData:`, or an SF Symbol via `NSImage imageWithSystemSymbolName:`. Tested on macOS 26 and later:
 
 | State | Image |
 |---|---|
