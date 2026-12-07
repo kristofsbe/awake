@@ -11,6 +11,13 @@
   or a clock time), presets `30m` `45m` `1h` `2h` `4h` `∞` that set the picker, a live countdown with progress and
   `+15m` `+30m` `+1h` `∞` extend buttons while active, switches for the toggles, and a
   gear that expands Open at login and the status details.
+- Menu bar: a caption under "Keep display on" shows the macOS display-sleep time and
+  screen-lock delay (read from `pmset -g` and `sysadminctl -screenLock status` when the
+  panel opens); while active, a second header line says e.g. "display off after 20m ·
+  locks 5m later" or "display kept on · won't lock by itself" instead. The menu bar
+  tooltip uses the same wording as the panel header (no more "lid: C"), and a capped
+  lid-closed "until stopped" session shows "12h max" instead of "daemon cap". When idle,
+  the panel and tooltip say "Not active".
 - Minimum macOS is now 26 (the only version the bundled-SVG icon loading is tested on).
 
 ## 1.0.0 (2026-12-05, first build)

@@ -10,7 +10,7 @@ A small, fail-safe keep-awake utility for Apple Silicon Macs, written in Rust. I
 - **Guarded lid-closed mode** — optional root daemon (`awaked`) with mandatory time caps, battery and thermal cutoffs, cooldowns, and automatic `pmset sleepnow` on end.
 
 <p>
-  <img src="docs/images/menu.png" width="288" alt="awake panel (idle): battery status header, For/Until scroll wheels set to 3 hours 50 minutes, preset buttons 30m to 4h and ∞, Keep awake for 3h 50m button, switches for Keep display on and Lid closed: block all sleep, and a footer with Display off, a settings gear, and Quit">&nbsp;&nbsp;<img src="docs/images/menu-active.png" width="288" alt="awake panel (active): live countdown (29:52 left, ends 12:30, display may sleep) with progress bar, extend buttons (+15m, +30m, +1h, ∞), a red Stop button, display and lid-closed switches, and the footer">
+  <img src="docs/images/menu.png" width="288" alt="awake panel (idle): Not active header with battery status, For/Until scroll wheels set to 1 hour, preset buttons 30m to 4h and ∞ with 1h highlighted, Keep awake for 1h button, Keep display on switch with a caption explaining the display won't lock, Lid closed: block all sleep switch, and a footer with Display off, a settings gear, and Quit">&nbsp;&nbsp;<img src="docs/images/menu-active.png" width="288" alt="awake panel (active): live countdown (59:47 left, ends 14:07, display kept on, won't lock by itself) with progress bar, extend buttons (+15m, +30m, +1h, ∞), a red Stop button, display and lid-closed switches, and the footer">
 </p>
 
 For full design details, see [`docs/SPEC.md`](docs/SPEC.md).
@@ -72,15 +72,15 @@ awake --lid --no-sleep -t 3h -- ./render.sh    # lid closed while a job runs, 3 
 Launch with `awake menubar` or install as a login item via `awake setup --login`.
 
 - **Icons** — outline cup (idle), filled cup (active), filled cup with its base split off by a gap (lid-closed mode), or warning triangle (warning or error).
-- **Clicks** — left-click toggles an "until stopped" session (using the current switches); right-click or Control-click opens the panel. Hover for the status and time remaining.
+- **Clicks** — left-click toggles an "until stopped" session (using the current switches); right-click or Control-click opens the panel. Hover for the same status as the panel header (time left, end time, what the display does), or *awake — not active* when idle.
 
 **Inside the panel:**
-- **Header** — battery and power source when idle; live countdown, end time, and progress bar while active. Errors appear here for 15 s.
+- **Header** — *Not active* with battery and power source when idle; live countdown, end time, what the display does (e.g. *display off after 20m · locks 5m later*), and a progress bar while active. Errors appear here for 15 s.
 - **For | Until** — scroll wheels (trackpad, mouse wheel, or click above/below). *For* picks hours and 5-minute steps; *Until* picks the next occurrence of a 24-hour clock time.
 - **Presets / Extend** — `30m`, `45m`, `1h`, `2h`, `4h` set the wheels without starting (matching preset highlighted); `∞` fades the wheels to select "until stopped" (turning a wheel leaves `∞`). While a timed session is active, the row becomes `+15m`, `+30m`, `+1h`, and `∞` to extend immediately.
 - **Keep awake / Stop** — starts the selected duration or stops the running session.
-- **Switches** — **Keep display on** (re-applied live to an active session) and **Lid closed: block all sleep** (mechanism C; disabled until `awaked` is installed; with C on, `∞` uses the daemon cap: 12 h, or `max_session_hours` if lower). A mechanism B switch appears only in builds with `B_SUPPORTED=1`.
-- **Display off · ⚙ · Quit** — turns the display off now without changing any session; the gear (collapsed whenever the panel opens) expands **Open at login** and live status details (battery/AC, thermal pressure, lid & desktop mode, B state, live and persisted `SleepDisabled`, unexpected sleeps, and active mechanism or thermal cooldown); **Quit** stops any active session before exiting.
+- **Switches** — **Keep display on** (re-applied live to an active session; a caption underneath shows what macOS does otherwise, read from your settings, e.g. "The display turns off after 20 min idle, password 5 min later.") and **Lid closed: block all sleep** (mechanism C; disabled until `awaked` is installed; with C on, `∞` is limited to 12 h, or `max_session_hours` if lower, shown as *12h max*). A mechanism B switch appears only in builds with `B_SUPPORTED=1`.
+- **Display off · ⚙ · Quit** — turns the display off now without changing any session; the gear (collapsed whenever the panel opens, filled while open) expands a box with **Open at login** and live status details (battery/AC, thermal pressure, lid & desktop mode, B state, live and persisted `SleepDisabled`, unexpected sleeps, and active mechanism or thermal cooldown); **Quit** stops any active session before exiting.
 
 ### CLI reference
 

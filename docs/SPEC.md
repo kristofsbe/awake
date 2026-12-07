@@ -557,12 +557,14 @@ awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisab
 
 - **App Nap:** while any session is active, hold `NSProcessInfo.processInfo.beginActivityWithOptions(NSActivityUserInitiated | NSActivityLatencyCritical, reason)`, and end it when idle.
 - **Threads:** the UI runs on the main thread and the engine thread is as in §6.3. A 0.5 s `NSTimer` refreshes the panel from the `Snapshot` (a hidden panel every other tick); the countdown is recomputed from the session's monotonic deadline, not the snapshot's `remaining`, because the engine publishes only on its own ticks (every 5 s for a plain session). Quit runs the same path as Stop, then exits.
-- **Clicks:** the status item button sends its action on left and right mouse-up. Left-click toggles: stop if a session is active, else start "until stopped" with the current toggles (C ⇒ daemon cap). Right-click or Control-click opens the panel. The button tooltip shows the status line.
+- **Clicks:** the status item button sends its action on left and right mouse-up. Left-click toggles: stop if a session is active, else start "until stopped" with the current toggles (C ⇒ daemon cap). Right-click or Control-click opens the panel. The button tooltip uses the panel header's wording (e.g. `awake — 1:59:57 left · ends 14:53` / `display off after 20m · locks 5m later`, plus `stays awake with the lid closed` for C; idle: `awake — not active` / `click to keep awake · right-click for options`).
 - **Panel:** an `NSPopover` (transient) with a hand-laid-out flipped `NSView`. Opening it activates the app and makes the popover key, so controls draw with accent colours from the start (an inactive popover draws them greyed out):
 
 ```
-☕  Not keeping awake                     (active: 2:23:41 · "left · ends 13:31 · display may sleep")
-    Battery 64 % · on battery              (active: progress bar of the remaining fraction)
+☕  Not active                            (active: 2:23:41 / "left · ends 13:31" /
+    Battery 64 % · on battery               "display off after 20m · locks 5m later" or "display kept on ·
+                                            won't lock by itself", then a progress bar of the remaining fraction;
+                                            full and static when there is no end time)
 ──────────
         [ For | Until ]                    (idle only)
         ┌──┐    ┌──┐
@@ -573,17 +575,19 @@ awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisab
 [        Keep awake for 3h 50m        ]    (∞: "Keep awake until stopped"; active: [Stop])
 ──────────
 Keep display on                    ( )
+ The display turns off after 20 min    (caption, idle only, wraps short of the switch;
+ idle, password 5 min later.             on: "stays on, won't lock")
 Lid-closed mode                    ( )      (B; only if compiled in)
 Lid closed: block all sleep        ( )      (C; disabled if the daemon is missing)
 ──────────
  Display off         ⚙         Quit
- (the gear, collapsed whenever the panel opens, expands: Open at login ( ), then 7 rows: power, thermal, lid/desktop mode, B asserted,
+ (the gear, collapsed whenever the panel opens and filled while open, expands a box pointing at it: Open at login ( ), then 7 rows: power, thermal, lid/desktop mode, B asserted,
   SleepDisabled live/persisted, unexpected sleeps, Mechanism A|A+B|A+C|none or Thermal cooldown)
 ```
 
 - Wheels (`wheel.rs`): five visible values, the selection in a band; precise (trackpad) scrolling steps every 14 pt, a mouse wheel one step per notch; values wrap. *For*: 0–23 h and 0–55 min in 5-minute steps. *Until*: defaults to one hour from now, rounded to 5 minutes, and resolves with `resolve_local_hm` like `--until`.
 - Presets switch to *For* and set the wheels; the matching preset is highlighted (accent bezel). `∞` fades the wheels and the button starts "until stopped"; stepping a wheel or switching to *Until* clears it.
-- `∞` while C is on ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the panel says "daemon cap". Extend buttons re-submit the session as `For(remaining + n)` (`∞`: until stopped), keeping the other request fields.
+- `∞` while C is on ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the header says e.g. "left · ends 00:47 · 12h max". Extend buttons re-submit the session as `For(remaining + n)` (`∞`: until stopped), keeping the other request fields.
 
 ---
 

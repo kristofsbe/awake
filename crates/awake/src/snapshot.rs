@@ -150,29 +150,6 @@ impl Snapshot {
             request_deadline: None,
         }
     }
-
-    /// `3h 12m left · display may sleep` (or `Idle`).
-    pub fn status_line(&self) -> String {
-        if !self.active {
-            return match &self.last_end {
-                Some(r) => format!("Idle (last session ended: {r})"),
-                None => "Idle".to_string(),
-            };
-        }
-        let disp = awake_core::session::DisplayPolicy::parse(&self.display)
-            .map(|d| d.describe())
-            .unwrap_or("display may sleep");
-        let mut s = match self.remaining_secs {
-            Some(r) => format!("{} left · {disp}", awake_core::time::format_duration(r)),
-            None => format!("{} · {disp}", self.end_desc),
-        };
-        match self.lid.as_str() {
-            "b" => s.push_str(" · lid: B"),
-            "c" => s.push_str(" · lid: C"),
-            _ => {}
-        }
-        s
-    }
 }
 
 #[cfg(test)]
@@ -199,9 +176,5 @@ mod tests {
         let line = s.to_message().to_line();
         let back = Snapshot::from_message(&Message::parse(&line).unwrap());
         assert_eq!(back, s);
-        assert_eq!(
-            back.status_line(),
-            "3h 12m left · display may sleep · lid: B"
-        );
     }
 }

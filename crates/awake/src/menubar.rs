@@ -23,8 +23,8 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBezelStyle, NSBox, NSBoxType, NSButton,
-    NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSEventMask,
+    NSApplication, NSApplicationActivationPolicy, NSBezelStyle, NSBezierPath, NSBox, NSBoxType,
+    NSButton, NSColor, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSEventMask,
     NSEventModifierFlags, NSEventType, NSFont, NSFontWeightSemibold, NSImage, NSImageView,
     NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSResponder,
     NSSegmentSwitchTracking, NSSegmentedControl, NSStatusBar, NSStatusItem, NSSwitch,
@@ -92,6 +92,8 @@ pub struct State {
     busy: Arc<Mutex<bool>>,
     /// Timer ticks (0.5 s each), so a hidden panel refreshes only every other tick.
     ticks: Cell<u64>,
+    /// macOS display-sleep and screen-lock settings, re-read whenever the panel opens.
+    display_info: Arc<Mutex<Option<DisplayInfo>>>,
 }
 
 define_class!(
@@ -401,6 +403,7 @@ impl MenuTarget {
                 && !p.popover.isShown()
             {
                 p.show_more.set(false);
+                self.reload_display_info();
             }
         });
         self.refresh();
@@ -408,6 +411,16 @@ impl MenuTarget {
             if let Some(p) = p.borrow().as_ref() {
                 p.toggle(self.mtm());
             }
+        });
+    }
+
+    /// Reads the display-sleep and screen-lock settings off the main thread (both are
+    /// subprocesses); the next refresh shows them.
+    fn reload_display_info(&self) {
+        let slot = self.ivars().display_info.clone();
+        std::thread::spawn(move || {
+            let info = read_display_info();
+            *slot.lock().unwrap() = Some(info);
         });
     }
 
@@ -464,6 +477,223 @@ impl FlippedView {
     }
 }
 
+define_class!(
+    // SAFETY: NSView subclass that only overrides `isFlipped` and `drawRect:`; state is
+    // in a Rust ivar.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AwakeGearBox"]
+    #[ivars = Cell<f64>]
+    struct GearBox;
+
+    unsafe impl NSObjectProtocol for GearBox {}
+
+    impl GearBox {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        /// A rounded box with a small pointer at the top that points up at the gear.
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let b = self.bounds();
+            let px = self.ivars().get();
+            let body = rect(0.0, GEAR_POINTER, b.size.width, b.size.height - GEAR_POINTER);
+            NSColor::quaternarySystemFillColor().setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(body, 8.0, 8.0).fill();
+            let tri = NSBezierPath::bezierPath();
+            tri.moveToPoint(NSPoint::new(px - GEAR_POINTER - 1.0, GEAR_POINTER));
+            tri.lineToPoint(NSPoint::new(px, 0.0));
+            tri.lineToPoint(NSPoint::new(px + GEAR_POINTER + 1.0, GEAR_POINTER));
+            tri.closePath();
+            tri.fill();
+        }
+    }
+);
+
+/// Width of the caption under "Keep display on" (points).
+const CAPTION_W: f64 = W - 2.0 * PAD - 60.0;
+
+/// Height of the gear box's pointer (points).
+const GEAR_POINTER: f64 = 6.0;
+
+impl GearBox {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(0.0));
+        // SAFETY: NSView's designated initializer on a freshly allocated instance.
+        unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, W, 100.0)] }
+    }
+
+    /// Pointer position in the box's own coordinates.
+    fn set_pointer_x(&self, x: f64) {
+        self.ivars().set(x);
+        self.setNeedsDisplay(true);
+    }
+}
+
+/// macOS settings that decide what "display may sleep" means in practice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplayInfo {
+    /// `pmset -g` `displaysleep` for the current power source, in minutes (0 = never).
+    sleep_min: Option<u32>,
+    lock: Option<ScreenLock>,
+}
+
+/// Lock Screen: "Require password after screen saver begins or display is turned off".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenLock {
+    Off,
+    Immediate,
+    AfterSecs(u32),
+}
+
+fn read_display_info() -> DisplayInfo {
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| {
+                let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+                t.push_str(&String::from_utf8_lossy(&o.stderr));
+                t
+            })
+    };
+    DisplayInfo {
+        sleep_min: run("/usr/bin/pmset", &["-g"]).and_then(|t| parse_display_sleep(&t)),
+        lock: run("/usr/sbin/sysadminctl", &["-screenLock", "status"])
+            .and_then(|t| parse_screen_lock(&t)),
+    }
+}
+
+/// The ` displaysleep N` line of `pmset -g`.
+fn parse_display_sleep(pmset: &str) -> Option<u32> {
+    pmset.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        if it.next()? != "displaysleep" {
+            return None;
+        }
+        it.next()?.parse().ok()
+    })
+}
+
+/// `sysadminctl -screenLock status` logs `screenLock delay is 300 seconds`,
+/// `screenLock delay is immediate` or `screenLock is off`.
+fn parse_screen_lock(out: &str) -> Option<ScreenLock> {
+    if out.contains("screenLock is off") {
+        return Some(ScreenLock::Off);
+    }
+    let rest = out.split("screenLock delay is ").nth(1)?;
+    if rest.starts_with("immediate") {
+        return Some(ScreenLock::Immediate);
+    }
+    rest.split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+        .map(ScreenLock::AfterSecs)
+}
+
+fn minutes(secs: u32) -> String {
+    if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", secs / 60)
+    }
+}
+
+/// The caption under "Keep display on": what happens to the display (and the lock
+/// screen) with the switch as it is.
+fn display_caption(info: Option<DisplayInfo>, keep_on: bool) -> Option<String> {
+    if keep_on {
+        return Some("The display stays on, so the Mac won't lock by itself.".into());
+    }
+    let info = info?;
+    let m = info.sleep_min?;
+    if m == 0 {
+        return Some("The display never sleeps (macOS setting).".into());
+    }
+    let lock = match info.lock {
+        Some(ScreenLock::Immediate) => ", then asks for your password".to_string(),
+        Some(ScreenLock::AfterSecs(0)) => ", then asks for your password".to_string(),
+        Some(ScreenLock::AfterSecs(s)) => format!(", password {} later", minutes(s)),
+        Some(ScreenLock::Off) => ", no password needed".to_string(),
+        None => String::new(),
+    };
+    Some(format!("The display turns off after {m} min idle{lock}."))
+}
+
+/// Second header line of an active session: what the display does, and when the Mac
+/// locks.
+fn display_line(policy: &str, info: Option<DisplayInfo>) -> String {
+    match policy {
+        "keep-on" => "display kept on · won't lock by itself".into(),
+        "off-now" => "display off".into(),
+        _ => match info.and_then(|i| i.sleep_min) {
+            Some(0) => "display never sleeps (macOS setting)".into(),
+            Some(m) => {
+                let short = |s: u32| {
+                    if s < 60 {
+                        format!("{s}s")
+                    } else {
+                        format!("{}m", s / 60)
+                    }
+                };
+                let lock = match info.and_then(|i| i.lock) {
+                    Some(ScreenLock::Immediate | ScreenLock::AfterSecs(0)) => {
+                        " · then locks".to_string()
+                    }
+                    Some(ScreenLock::AfterSecs(s)) => format!(" · locks {} later", short(s)),
+                    Some(ScreenLock::Off) => " · no lock".to_string(),
+                    None => String::new(),
+                };
+                format!("display off after {m}m{lock}")
+            }
+            None => "display may sleep".into(),
+        },
+    }
+}
+
+/// The active session's header text, shared by the panel and the status item tooltip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Header {
+    /// `2:05:09` or `Until stopped`.
+    big: String,
+    /// `left · ends 13:31` (`· 12h max` when "until stopped" was capped for lid-closed).
+    line1: String,
+    /// What the display does: `display off after 20m · locks 5m later`.
+    line2: String,
+}
+
+fn active_header(s: &Snapshot, info: Option<DisplayInfo>) -> Option<Header> {
+    if !s.active {
+        return None;
+    }
+    let (big, mut line1) = match (s.remaining_secs, s.end_wall) {
+        (Some(r), Some(w)) => (
+            countdown(r),
+            format!("left · ends {}", localtime::hm_string(w as i64)),
+        ),
+        (Some(r), None) => (countdown(r), "left".to_string()),
+        _ => ("Until stopped".to_string(), "no end time".to_string()),
+    };
+    if let Some(cap) = cap_label(&s.end_desc) {
+        line1.push_str(&format!(" · {cap} max"));
+    }
+    Some(Header {
+        big,
+        line1,
+        line2: display_line(&s.display, info),
+    })
+}
+
+/// `until stopped (daemon cap 12h)` → `12h`.
+fn cap_label(end_desc: &str) -> Option<&str> {
+    let rest = end_desc.split("(daemon cap ").nth(1)?;
+    rest.split(')').next().filter(|c| !c.is_empty())
+}
+
 /// What the wheels currently say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Picked {
@@ -507,6 +737,8 @@ impl Row {
 struct LayoutKey {
     active: bool,
     more: bool,
+    /// Height of the display caption (0 = hidden).
+    caption_h: u32,
     lid_b: bool,
     unreliable: bool,
 }
@@ -518,6 +750,8 @@ struct Panel {
     icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
     subtitle: Retained<NSTextField>,
+    /// Active only: the display line under the subtitle.
+    subtitle2: Retained<NSTextField>,
     progress: Retained<NSProgressIndicator>,
     seps: [Retained<NSBox>; 3],
     mode: Retained<NSSegmentedControl>,
@@ -535,6 +769,11 @@ struct Panel {
     lid_b: Row,
     lid_c: Row,
     login: Row,
+    /// Under "Keep display on": the macOS display-sleep and lock settings.
+    display_caption: Retained<NSTextField>,
+    /// The box the gear expands (Open at login + status details).
+    gear_box: Retained<GearBox>,
+    gear_sep: Retained<NSBox>,
     unreliable: Retained<NSTextField>,
     footer: [Retained<NSButton>; 3],
     details: Retained<NSTextField>,
@@ -682,6 +921,7 @@ impl Panel {
         let icon = NSImageView::new(mtm);
         let title = label(mtm, "", 13.0, false);
         let subtitle = label(mtm, "", 11.0, true);
+        let subtitle2 = label(mtm, "", 11.0, true);
         let progress = NSProgressIndicator::new(mtm);
         progress.setStyle(NSProgressIndicatorStyle::Bar);
         progress.setIndeterminate(false);
@@ -739,6 +979,12 @@ impl Panel {
         let lid_b = row("Lid-closed mode", sel!(awToggleLidB:));
         let lid_c = row("Lid closed: block all sleep", sel!(awToggleLidC:));
         let login = row("Open at login", sel!(awLogin:));
+        let display_caption = NSTextField::wrappingLabelWithString(&ns(""), mtm);
+        display_caption.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        display_caption.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        display_caption.setPreferredMaxLayoutWidth(CAPTION_W);
+        let gear_box = GearBox::new(mtm);
+        let gear_sep = separator(mtm);
         let unreliable = NSTextField::wrappingLabelWithString(
             &ns("Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."),
             mtm,
@@ -766,10 +1012,15 @@ impl Panel {
         details.setTextColor(Some(&NSColor::secondaryLabelColor()));
 
         let seps = [separator(mtm), separator(mtm), separator(mtm)];
+        // The gear box goes first so it draws behind the rows placed on top of it.
         let views: Vec<&NSView> = [
-            &**icon as &NSView,
+            &**gear_box as &NSView,
+            &gear_sep,
+            &display_caption,
+            &icon,
             &title,
             &subtitle,
+            &subtitle2,
             &progress,
             &mode,
             &wheel_a,
@@ -814,6 +1065,7 @@ impl Panel {
             icon,
             title,
             subtitle,
+            subtitle2,
             progress,
             seps,
             mode,
@@ -829,6 +1081,9 @@ impl Panel {
             lid_b,
             lid_c,
             login,
+            display_caption,
+            gear_box,
+            gear_sep,
             unreliable,
             footer,
             details,
@@ -984,7 +1239,10 @@ impl Panel {
                 .setFrame(rect(PAD + 38.0, y - 4.0, inner - 38.0, 30.0));
             self.subtitle
                 .setFrame(rect(PAD + 38.0, y + 26.0, inner - 38.0, 16.0));
-            y += 48.0;
+            self.subtitle2.setHidden(false);
+            self.subtitle2
+                .setFrame(rect(PAD + 38.0, y + 41.0, inner - 38.0, 16.0));
+            y += 64.0;
             self.progress.setHidden(false);
             self.progress.setFrame(rect(PAD, y, inner, 8.0));
             y += 16.0;
@@ -992,6 +1250,7 @@ impl Panel {
             self.title.setFrame(rect(PAD + 38.0, y, inner - 38.0, 18.0));
             self.subtitle
                 .setFrame(rect(PAD + 38.0, y + 18.0, inner - 38.0, 16.0));
+            self.subtitle2.setHidden(true);
             self.progress.setHidden(true);
             y += 44.0;
         }
@@ -1052,17 +1311,24 @@ impl Panel {
         y += 10.0;
 
         // Switch rows.
-        let mut place = |r: &Row, visible: bool| {
+        let place = |r: &Row, visible: bool, y: &mut f64| {
             r.set_hidden(!visible);
             if visible {
-                r.label.setFrame(rect(PAD, y + 3.0, inner - 50.0, 18.0));
-                r.sw.setFrame(rect(W - PAD - 36.0, y + 2.0, 36.0, 20.0));
-                y += 28.0;
+                r.label.setFrame(rect(PAD, *y + 3.0, inner - 50.0, 18.0));
+                r.sw.setFrame(rect(W - PAD - 36.0, *y + 2.0, 36.0, 20.0));
+                *y += 28.0;
             }
         };
-        place(&self.display_on, true);
-        place(&self.lid_b, key.lid_b);
-        place(&self.lid_c, true);
+        place(&self.display_on, true, &mut y);
+        self.display_caption.setHidden(key.caption_h == 0);
+        if key.caption_h > 0 {
+            let h = f64::from(key.caption_h);
+            self.display_caption
+                .setFrame(rect(PAD, y - 5.0, CAPTION_W, h));
+            y += h + 3.0;
+        }
+        place(&self.lid_b, key.lid_b, &mut y);
+        place(&self.lid_c, true, &mut y);
         self.unreliable.setHidden(!key.unreliable);
         if key.unreliable {
             self.unreliable.setFrame(rect(PAD, y, inner, 30.0));
@@ -1079,22 +1345,46 @@ impl Panel {
         }
         y += 26.0;
 
-        // Gear section: one-time settings, then the status details.
+        // Gear section: one-time settings, then the status details, in a box that
+        // points up at the gear.
         let more = key.more;
+        // Filled gear while its section is open.
+        self.footer[1]
+            .setImage(icon_image(if more { "gearshape.fill" } else { "gearshape" }).as_deref());
+        let tint = if more {
+            NSColor::labelColor()
+        } else {
+            NSColor::secondaryLabelColor()
+        };
+        self.footer[1].setContentTintColor(Some(&tint));
+        let box_top = y;
+        let gear_x = PAD + inner / 2.0;
+        if more {
+            y += GEAR_POINTER + 6.0;
+        }
+        let inner = inner - 20.0;
+        let pad = PAD + 10.0;
         let mut place = |r: &Row, visible: bool| {
             r.set_hidden(!visible);
             if visible {
-                r.label.setFrame(rect(PAD, y + 3.0, inner - 50.0, 18.0));
-                r.sw.setFrame(rect(W - PAD - 36.0, y + 2.0, 36.0, 20.0));
+                r.label.setFrame(rect(pad, y + 3.0, inner - 50.0, 18.0));
+                r.sw.setFrame(rect(pad + inner - 36.0, y + 2.0, 36.0, 20.0));
                 y += 28.0;
             }
         };
         place(&self.login, more);
         self.details.setHidden(!more);
+        self.gear_sep.setHidden(!more);
+        self.gear_box.setHidden(!more);
         if more {
             y += 2.0;
-            self.details.setFrame(rect(PAD, y, inner, 7.0 * 15.0));
-            y += 7.0 * 15.0 + 6.0;
+            self.gear_sep.setFrame(rect(pad, y, inner, 1.0));
+            y += 7.0;
+            self.details.setFrame(rect(pad, y, inner, 7.0 * 15.0));
+            y += 7.0 * 15.0 + 8.0;
+            self.gear_box
+                .setFrame(rect(PAD, box_top, W - 2.0 * PAD, y - box_top));
+            self.gear_box.set_pointer_x(gear_x - PAD);
         }
         y += 8.0;
 
@@ -1105,9 +1395,35 @@ impl Panel {
     fn update(&self, target: &MenuTarget, s: &Snapshot, err: Option<&str>, busy: bool) {
         let st = target.ivars();
         let b_compiled = crate::bowner::compiled_in();
+        // Display caption (its height feeds the layout).
+        let info = *st.display_info.lock().unwrap();
+        let keep_on = if s.active {
+            s.display == "keep-on"
+        } else {
+            st.keep_display_on.get()
+        };
+        // While active, the header's display line says the same thing (live).
+        let caption = if s.active {
+            None
+        } else {
+            display_caption(info, keep_on)
+        };
+        let caption_h = match &caption {
+            Some(c) => {
+                if self.display_caption.stringValue().to_string() != *c {
+                    self.display_caption.setStringValue(&ns(c));
+                }
+                self.display_caption
+                    .sizeThatFits(NSSize::new(CAPTION_W, 1000.0))
+                    .height
+                    .ceil() as u32
+            }
+            None => 0,
+        };
         let key = LayoutKey {
             active: s.active,
             more: self.show_more.get(),
+            caption_h,
             lid_b: b_compiled,
             unreliable: s.lid_unreliable || (b_compiled && s.b_unavailable.is_some()),
         };
@@ -1133,13 +1449,30 @@ impl Panel {
             cup
         });
         self.set_header_icon(cup);
+        // The tooltip uses the panel header's wording.
+        let header = active_header(s, info);
         if let Some(b) = self.item.button(self.mtm) {
-            let tip = if s.active {
-                format!("awake — {}", s.status_line())
-            } else {
-                "awake — off · click to keep awake, right-click for options".to_string()
+            let tip = match &header {
+                Some(h) => {
+                    // `1:59:57 left · ends 14:53`, or just `until stopped`.
+                    let first = if h.line1.starts_with("left") {
+                        format!("{} {}", h.big, h.line1)
+                    } else {
+                        h.big.to_lowercase()
+                    };
+                    let mut t = format!("awake — {first}\n{}", h.line2);
+                    if s.lid == "c" {
+                        t.push_str("\nstays awake with the lid closed");
+                    }
+                    t
+                }
+                None => {
+                    "awake — not active\nclick to keep awake · right-click for options".to_string()
+                }
             };
-            b.setToolTip(Some(&ns(&tip)));
+            if b.toolTip().map(|t| t.to_string()) != Some(tip.clone()) {
+                b.setToolTip(Some(&ns(&tip)));
+            }
         }
 
         // Header.
@@ -1156,25 +1489,12 @@ impl Panel {
                 .setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
                     24.0, weight,
                 )));
-            let disp = DisplayPolicy::parse(&s.display)
-                .map(|d| d.describe())
-                .unwrap_or("display may sleep");
-            let (big, mut sub) = match (s.remaining_secs, s.end_wall) {
-                (Some(r), Some(w)) => (
-                    countdown(r),
-                    format!("left · ends {} · {disp}", localtime::hm_string(w as i64)),
-                ),
-                (Some(r), None) => (countdown(r), format!("left · {disp}")),
-                _ => ("Until stopped".to_string(), disp.to_string()),
-            };
-            if s.end_desc.contains("daemon cap") {
-                sub.push_str(" · daemon cap");
+            let h = header.clone().unwrap_or_default();
+            if self.subtitle2.stringValue().to_string() != h.line2 {
+                self.subtitle2.setStringValue(&ns(&h.line2));
             }
-            if s.lid == "c" {
-                sub.push_str(" · lid closed OK");
-            }
-            self.title.setStringValue(&ns(&big));
-            self.subtitle.setStringValue(&ns(&sub));
+            self.title.setStringValue(&ns(&h.big));
+            self.subtitle.setStringValue(&ns(&h.line1));
             // Progress: remaining fraction of the session as first seen.
             match (s.remaining_secs, s.end_wall) {
                 (Some(r), Some(w)) => {
@@ -1186,12 +1506,16 @@ impl Panel {
                     self.progress.setHidden(false);
                     self.progress.setDoubleValue(r as f64 / tot as f64);
                 }
-                _ => self.progress.setHidden(true),
+                // No end time (∞, or a process end): a full bar that never counts down.
+                _ => {
+                    self.progress.setHidden(false);
+                    self.progress.setDoubleValue(1.0);
+                }
             }
         } else {
             self.title
                 .setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-            self.title.setStringValue(&ns("Not keeping awake"));
+            self.title.setStringValue(&ns("Not active"));
             let sub = if s.thermal == "nominal" {
                 power.clone()
             } else {
@@ -1355,10 +1679,12 @@ pub fn run() -> i32 {
             last_error: Arc::new(Mutex::new(None)),
             busy: Arc::new(Mutex::new(false)),
             ticks: Cell::new(0),
+            display_info: Arc::new(Mutex::new(None)),
         },
     );
     let panel = Panel::build(mtm, &target);
     PANEL.with(|m| *m.borrow_mut() = Some(panel));
+    target.reload_display_info();
     target.refresh();
     // SAFETY: valid target and selector; the timer is retained by the run loop.
     let _timer = unsafe {
@@ -1384,4 +1710,70 @@ pub fn run() -> i32 {
     log::info("menubar_started", "");
     app.run();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_display_sleep() {
+        let pmset = " sleep                1 (sleep prevented by awake)\n displaysleep         20\n disksleep 10\n";
+        assert_eq!(parse_display_sleep(pmset), Some(20));
+        assert_eq!(parse_display_sleep(" displaysleep 0\n"), Some(0));
+        assert_eq!(parse_display_sleep(" sleep 1\n"), None);
+    }
+
+    #[test]
+    fn parses_screen_lock() {
+        let log = "2026-12-07 12:23:31.405 sysadminctl[1:2] screenLock delay is 300 seconds\n";
+        assert_eq!(parse_screen_lock(log), Some(ScreenLock::AfterSecs(300)));
+        assert_eq!(
+            parse_screen_lock("x screenLock delay is immediate\n"),
+            Some(ScreenLock::Immediate)
+        );
+        assert_eq!(
+            parse_screen_lock("x screenLock is off\n"),
+            Some(ScreenLock::Off)
+        );
+        assert_eq!(parse_screen_lock("garbage"), None);
+    }
+
+    #[test]
+    fn cap_labels() {
+        assert_eq!(cap_label("until stopped (daemon cap 12h)"), Some("12h"));
+        assert_eq!(cap_label("for 4h"), None);
+    }
+
+    #[test]
+    fn display_lines() {
+        let info = DisplayInfo {
+            sleep_min: Some(20),
+            lock: Some(ScreenLock::AfterSecs(300)),
+        };
+        assert_eq!(
+            display_line("may-sleep", Some(info)),
+            "display off after 20m · locks 5m later"
+        );
+        assert_eq!(display_line("may-sleep", None), "display may sleep");
+        assert!(display_line("keep-on", Some(info)).starts_with("display kept on"));
+    }
+
+    #[test]
+    fn captions() {
+        let info = DisplayInfo {
+            sleep_min: Some(20),
+            lock: Some(ScreenLock::AfterSecs(300)),
+        };
+        assert_eq!(
+            display_caption(Some(info), false).unwrap(),
+            "The display turns off after 20 min idle, password 5 min later."
+        );
+        assert!(
+            display_caption(Some(info), true)
+                .unwrap()
+                .contains("stays on")
+        );
+        assert_eq!(display_caption(None, false), None);
+    }
 }
