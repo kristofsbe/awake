@@ -147,7 +147,7 @@ pub fn run() -> i32 {
     let b_reason = bowner::unavailable_reason().map(|(_, m)| m);
     if st.lid_reliability == LidReliability::Unreliable || b_reason.is_some() {
         println!(
-            "Lid mode:             Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."
+            "Lid mode:             Lid mode unreliable. Use `awake --lid --no-sleep -t 1h` (needs awaked)."
         );
         if let Some(r) = b_reason {
             println!("                      reason: {r}");

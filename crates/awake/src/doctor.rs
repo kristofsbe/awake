@@ -82,10 +82,10 @@ pub fn run() -> i32 {
         "awake: doctor self-test",
         5,
     ) {
-        Ok(id) => {
-            let _ = p.assertion_release(id);
-            r.ok("mechanism A (assertions)", "create + release works");
-        }
+        Ok(id) => match p.assertion_release(id) {
+            Ok(()) => r.ok("mechanism A (assertions)", "create + release works"),
+            Err(e) => r.bad("mechanism A (assertions)", &e.msg, None),
+        },
         Err(e) => r.bad("mechanism A (assertions)", &e.msg, None),
     }
     match p.thermal() {
@@ -112,8 +112,8 @@ pub fn run() -> i32 {
     } else {
         r.warn(
             "mechanism B",
-            "not validated on this macOS (B_SUPPORTED=0 in docs/p0-results.md); --lid refuses, use --lid --no-sleep",
-            Some("run the P0 hardware checklist (docs/hardware-acceptance.md), then rebuild"),
+            "disabled in this build. For closed-lid use with awaked, try `awake --lid --no-sleep -t 1h`",
+            None,
         );
     }
     check_agent_plist(
@@ -148,7 +148,7 @@ pub fn run() -> i32 {
             "lid reliability",
             &format!("B was seen to fail: {}", st.reason),
             Some(&format!(
-                "use `awake --lid --no-sleep`; to reset: rm \"{}\"",
+                "use `awake --lid --no-sleep -t 1h`; to reset: rm \"{}\"",
                 paths::user_state().display()
             )),
         );
@@ -182,7 +182,7 @@ pub fn run() -> i32 {
             r.bad(
                 "daemon (C)",
                 "binary present without plist (partial install)",
-                Some("sudo awake daemon uninstall"),
+                Some("sudo \"$(command -v awake)\" daemon uninstall"),
             );
         }
     } else {
@@ -196,7 +196,7 @@ pub fn run() -> i32 {
                 r.bad(
                     what,
                     "not loaded (booted out, or disabled in System Settings › General › Login Items)",
-                    Some("sudo awake daemon install"),
+                    Some("from the awake source folder: scripts/install-daemon.sh"),
                 );
             }
         }
@@ -234,21 +234,26 @@ pub fn run() -> i32 {
     }
 
     // SleepDisabled.
-    let live = p.sleep_disabled_live().unwrap_or(false);
+    let live = p.sleep_disabled_live().ok();
     let persisted = p.sleep_disabled_persisted().unwrap_or(Tri::Unknown);
+    let values = format!(
+        "live {}, persisted {}",
+        live.map_or("?", |v| if v { "1" } else { "0" }),
+        persisted.as_str()
+    );
     match (live, persisted, marker) {
-        (false, Tri::No, false) => r.ok("SleepDisabled", "0 (persisted 0)"),
+        (Some(false), Tri::No, false) => r.ok("SleepDisabled", "0 (persisted 0)"),
         (_, _, true) => r.warn(
             "SleepDisabled",
-            &format!("C marker present (live {live}, persisted {}); awaked owns it", persisted.as_str()),
+            &format!("C marker present ({values}), awaked owns it"),
             Some("if no C session should be active: sudo launchctl kickstart -k system/local.awake.awaked"),
         ),
-        (_, Tri::Unknown, false) => r.warn("SleepDisabled", "persisted value unknown (pmset -g parse failed)", None),
-        _ => r.bad(
+        (Some(true), _, false) | (_, Tri::Yes, false) => r.bad(
             "SleepDisabled",
-            &format!("set by something other than awake (live {live}, persisted {}); all sleep is blocked", persisted.as_str()),
-            Some("sudo pmset -a disablesleep 0"),
+            &format!("set without an awake marker ({values})"),
+            Some("check which app or administrator set it before changing it"),
         ),
+        _ => r.warn("SleepDisabled", &format!("could not verify sleep state ({values})"), None),
     }
 
     println!();
@@ -256,10 +261,7 @@ pub fn run() -> i32 {
         println!("No problems found.");
         0
     } else {
-        println!(
-            "{} problem(s) found. Recovery: `sudo pmset -a disablesleep 0` always restores normal sleep.",
-            r.problems
-        );
+        println!("{} problem(s) found.", r.problems);
         1
     }
 }
