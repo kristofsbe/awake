@@ -95,10 +95,12 @@ pub fn install_login_item(bin: &Path) -> std::io::Result<()> {
     write_plist(&paths::menubar_plist(), &render(MENUBAR_PLIST, bin))
 }
 
+#[cfg(feature = "menubar")]
 pub fn remove_login_item() {
     let _ = std::fs::remove_file(paths::menubar_plist());
 }
 
+#[cfg(feature = "menubar")]
 pub fn login_item_installed() -> bool {
     paths::menubar_plist().exists()
 }

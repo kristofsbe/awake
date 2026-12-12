@@ -333,7 +333,17 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
     let mut hard_deadline = guards.max_secs.map(|m| now.plus_secs(m));
     let mut end_desc = end_desc;
     let mut end_wall_unix = end_wall_unix;
-    if let (Some(d), Some(r)) = (&req.deadline, requested) {
+    // When --max wins, report it instead of a later process deadline.
+    if let Some(m) = req.max_secs
+        && requested.is_none_or(|r| m < r)
+    {
+        end_wall_unix = Some(now_wall_unix.saturating_add(m));
+        end_desc = match &end {
+            EndCondition::Indefinite => format!("for {} (cap)", format_duration(m)),
+            EndCondition::Deadline(_) => format!("{end_desc} (capped at {})", format_duration(m)),
+            _ => format!("{end_desc}, at most {}", format_duration(m)),
+        };
+    } else if let (Some(d), Some(r)) = (&req.deadline, requested) {
         let at = now.plus_secs(r);
         hard_deadline = Some(hard_deadline.map_or(at, |h| h.min(at)));
         end_wall_unix = Some(match d {
@@ -345,14 +355,6 @@ pub fn build_spec(req: &Request, now: MonoNs, now_wall_unix: u64) -> Result<Sess
             _ => format!("at most {}", format_duration(r)),
         };
         end_desc = format!("{end_desc}, {dd}");
-    }
-    // `-t 4h --max 2h` (lid off): the cap ends it first; say so.
-    if let (Some(h), Some(r), None) = (hard_deadline, requested, &req.deadline)
-        && h < now.plus_secs(r)
-        && let Some(m) = guards.max_secs
-    {
-        end_wall_unix = Some(now_wall_unix + m);
-        end_desc = format!("{end_desc} (capped at {})", format_duration(m));
     }
     let mut spec = SessionSpec {
         end,
@@ -443,6 +445,35 @@ mod tests {
         let s = build_spec(&req(EndRequest::Pid(42), LidMode::Clamshell), MonoNs(0), 0).unwrap();
         assert_eq!(s.end, EndCondition::Pid(42));
         assert_eq!(s.effective_deadline(), Some(MonoNs::from_secs(12 * HOUR)));
+    }
+
+    #[test]
+    fn max_reports_the_actual_deadline_even_while_watching_an_app() {
+        let now = MonoNs::from_secs(10);
+        let mut r = req(EndRequest::App("Safari".into()), LidMode::Off);
+        r.max_secs = Some(1800);
+        for (limit, expected, desc) in [
+            (None, 1800, "while Safari runs, at most 30m"),
+            (Some(3600), 1800, "while Safari runs, at most 30m"),
+            (Some(900), 900, "while Safari runs, at most 15m"),
+        ] {
+            r.deadline = limit.map(EndRequest::For);
+            let s = build_spec(&r, now, 1000).unwrap();
+            assert_eq!(s.effective_deadline(), Some(now.plus_secs(expected)));
+            assert_eq!(s.end_wall_unix, Some(1000 + expected));
+            assert_eq!(s.end_desc, desc);
+        }
+        let s = build_spec(
+            &Request {
+                max_secs: Some(600),
+                ..Default::default()
+            },
+            now,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(s.end_wall_unix, Some(1600));
+        assert_eq!(s.end_desc, "for 10m (cap)");
     }
 
     #[test]
