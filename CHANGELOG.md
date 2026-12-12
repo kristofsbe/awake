@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+- Menu bar extensions keep watching the original app or PID and respect the remaining
+  `--max` limit. A stale Stop button can no longer start a session just after expiry.
+- Session status shows the earlier limit when `--max` caps a process timer.
+- Doctor reports failed assertion releases and unknown sleep state. It no longer
+  recommends resetting system-wide sleep settings for unrelated problems.
+
 ### Changed
 - Menu bar icon: bundled minimalist cup (no saucer) template images: outline when idle,
   filled when active, filled with the base split off by a gap in lid-closed mode. Replaces
