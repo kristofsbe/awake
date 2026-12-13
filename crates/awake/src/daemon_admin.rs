@@ -266,9 +266,7 @@ fn uninstall() -> Result<(), String> {
         };
         run_recover(&bin)?;
     } else if awake_platform::iokit::root_bool("SleepDisabled") == Some(true) {
-        println!(
-            "! SleepDisabled is 1 but awake did not set it (no marker); leaving it. To clear: sudo pmset -a disablesleep 0"
-        );
+        println!("! SleepDisabled is 1 without an awake marker. Leaving it unchanged.");
     }
     for f in [
         paths::DAEMON_PLIST,
@@ -344,7 +342,7 @@ pub fn run(cmd: DaemonCmd) -> i32 {
         DaemonCmd::Status => status(),
         DaemonCmd::Install { .. } | DaemonCmd::Uninstall if !is_root() => {
             eprintln!(
-                "awake: this needs root: sudo awake daemon {}",
+                "awake: this needs root. From the awake source folder run scripts/{}-daemon.sh",
                 if matches!(cmd, DaemonCmd::Uninstall) {
                     "uninstall"
                 } else {

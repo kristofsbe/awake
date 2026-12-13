@@ -15,7 +15,7 @@ so the session looks unlocked and processes keep running even though the Mac did
 ## 0. Build
 
 ```sh
-cd awake && git pull
+cd awake
 AWAKE_FORCE_B=1 cargo build --release   # B test build: only for H1–H7
 ./target/release/awake --version        # must say "B enabled"
 ./target/release/awake setup            # loads the B orphan watchdog (needed for --lid)
@@ -56,6 +56,7 @@ If H4 or H6 fail, write it down there; deferred clear moves to v1.1.
 ## C (H8–H10): needs the daemon
 
 ```sh
+A=./target/release/awake
 cargo build --release                       # normal build
 sudo ./target/release/awake daemon install   # asks for your password
 ./target/release/awake doctor
@@ -64,7 +65,7 @@ sudo ./target/release/awake daemon install   # asks for your password
 | # | Do this | Pass if |
 |---|---|---|
 | H8 | `$A -t 30m --lid --no-sleep`, on battery, close the lid for 10 min | stays awake |
-| H9 | During H8: `kill -9` the awake client, e.g. a background `pkill -9 -x awake` timed to fire after the 10 min of H8 | `pmset -g \| grep SleepDisabled` is gone or 0 within 2 s, and the Mac sleeps within 10 s |
+| H9 | During H8, target only the test client with `kill -9 "$test_pid"`. Start H8 in the background and save `test_pid=$!` immediately after launching it | `pmset -g \| grep SleepDisabled` is gone or 0 within 2 s, and the Mac sleeps within 10 s |
 | H10 | `$A -t 30m --lid --no-sleep --min-battery <current% − 1>`, lid closed, on battery. `--min-battery` accepts at most 95, so start when the battery reads 96 % or less | revoked at the threshold (`guard_battery` in `/Library/Logs/awake/awaked.log`), and the Mac sleeps |
 
 ## Display (H11)
@@ -75,8 +76,7 @@ sudo ./target/release/awake daemon install   # asks for your password
 
 ## If anything goes wrong
 
-```sh
-sudo pmset -a disablesleep 0     # always restores normal sleep
-$A probe clamshell --set 0       # clears the B bit
-$A doctor
-```
+Open the lid and end the test session. Check `$A status` and `$A doctor` first.
+Only clear the experimental B bit with `$A probe clamshell --set 0` if that test left it set.
+Use `sudo pmset -a disablesleep 0` only for a confirmed stuck setting from the C test.
+Leave any setting owned by another app or administrator alone.

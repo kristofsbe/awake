@@ -43,7 +43,9 @@ fn unreachable_hint(e: &std::io::Error) -> Error {
             "awaked is installed but unreachable ({e}); try `awake doctor`"
         ))
     } else {
-        Error::daemon("awaked is not installed; lid --no-sleep needs it: sudo awake daemon install")
+        Error::daemon(
+            "--lid --no-sleep needs awaked; run scripts/install-daemon.sh from the awake source folder",
+        )
     }
 }
 

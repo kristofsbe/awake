@@ -34,12 +34,12 @@ pub struct Snapshot {
     pub daemon_installed: bool,
     pub c_lease: Option<u64>,
     pub child_pid: Option<i32>,
-    /// In-process only (not sent over agent.sock): the active session's request with
-    /// relative deadlines made absolute, so the menu can re-apply toggles without
-    /// changing the end condition or the guards.
+    /// In-process only: the original request, for re-applying menu edits.
     pub request: Option<awake_core::session::Request>,
     /// In-process only: the session's effective monotonic deadline, if any.
     pub request_deadline: Option<awake_core::MonoNs>,
+    /// In-process only: an explicit --max may be later than the current timer.
+    pub request_max_deadline: Option<awake_core::MonoNs>,
 }
 
 fn ob(v: Option<bool>) -> &'static str {
@@ -148,6 +148,7 @@ impl Snapshot {
             child_pid: None,
             request: None,
             request_deadline: None,
+            request_max_deadline: None,
         }
     }
 }

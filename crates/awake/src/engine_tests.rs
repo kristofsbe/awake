@@ -343,15 +343,23 @@ fn reapplied_request_never_extends_the_session() {
         max_secs: Some(600),
         ..Request::default()
     };
-    let r = crate::engine::current_request(&orig, Some(now.plus_secs(60)), now, 1_000_000);
+    let r = crate::engine::current_request(
+        &orig,
+        Some(now.plus_secs(60)),
+        Some(now.plus_secs(60)),
+        now,
+        1_000_000,
+    );
     assert_eq!(r.end, EndRequest::Pid(42));
     assert_eq!(r.deadline, Some(EndRequest::For(60)));
+    assert_eq!(r.max_secs, Some(60));
     // `-t 2h` with 30 min left (and a fraction): rounded down.
     let orig = Request {
         end: EndRequest::For(7200),
         ..Request::default()
     };
-    let r = crate::engine::current_request(&orig, Some(now.plus_ms(1_800_900)), now, 1_000_000);
+    let r =
+        crate::engine::current_request(&orig, Some(now.plus_ms(1_800_900)), None, now, 1_000_000);
     assert_eq!(r.end, EndRequest::For(1800));
     // An `Until` keeps its wording, re-anchored on the time left.
     let orig = Request {
@@ -361,7 +369,7 @@ fn reapplied_request_never_extends_the_session() {
         },
         ..Request::default()
     };
-    let r = crate::engine::current_request(&orig, Some(now.plus_secs(100)), now, 1_000_000);
+    let r = crate::engine::current_request(&orig, Some(now.plus_secs(100)), None, now, 1_000_000);
     assert_eq!(
         r.end,
         EndRequest::Until {
@@ -371,5 +379,8 @@ fn reapplied_request_never_extends_the_session() {
     );
     // No deadline: unchanged.
     let orig = Request::default();
-    assert_eq!(crate::engine::current_request(&orig, None, now, 1), orig);
+    assert_eq!(
+        crate::engine::current_request(&orig, None, None, now, 1),
+        orig
+    );
 }

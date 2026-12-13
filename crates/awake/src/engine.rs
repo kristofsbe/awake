@@ -13,9 +13,7 @@ use crate::state;
 use awake_core::cooldown::{Cooldown, lid_block_reason};
 use awake_core::guards::{self, COOLDOWN_SECS};
 use awake_core::platform::{Platform, unix_secs};
-use awake_core::session::{
-    DisplayPolicy, EndCondition, EndRequest, LidMode, Request, SessionSpec, build_spec,
-};
+use awake_core::session::{DisplayPolicy, EndCondition, LidMode, Request, SessionSpec, build_spec};
 use awake_core::sleepdet::SleepDetector;
 use awake_core::time::{NS_PER_SEC, format_duration};
 use awake_core::types::{AssertKind, AssertionId, LidReliability, PowerInfo, Thermal, Tri};
@@ -74,7 +72,7 @@ struct Active {
     /// The request as started (for re-applying toggles; see [`current_request`]).
     req: Option<Request>,
     generation: u64,
-    started_wall: u64,
+    started: MonoNs,
     a: AssertionId,
     a_display: Option<AssertionId>,
     b: Option<BOwner>,
@@ -461,7 +459,7 @@ impl Engine {
         }
 
         let mut prev = self.active.take();
-        let mut active = match self.arm(&spec, req.min_battery, &mut prev, now, wall, power) {
+        let mut active = match self.arm(&spec, req.min_battery, &mut prev, now, power) {
             Ok(a) => a,
             Err(e) => {
                 self.active = prev;
@@ -588,7 +586,6 @@ impl Engine {
         user_min_battery: Option<u8>,
         prev: &mut Option<Active>,
         now: MonoNs,
-        wall: u64,
         power: Option<PowerInfo>,
     ) -> Result<Active> {
         let p = self.p.clone();
@@ -668,7 +665,7 @@ impl Engine {
         Ok(Active {
             spec: spec.clone(),
             generation: self.generation,
-            started_wall: wall,
+            started: now,
             req: None,
             a,
             a_display,
@@ -732,7 +729,7 @@ impl Engine {
         let Some(a) = self.active.take() else { return };
         self.watch_gen.store(0, std::sync::atomic::Ordering::SeqCst);
         let lid = a.spec.lid;
-        let duration = unix_secs(self.p.wall_now()).saturating_sub(a.started_wall);
+        let duration = self.p.mono_now().secs_since(a.started);
         let sleeps = a.sleep.events;
         self.release(a, true, true);
         if reason == "guard_thermal" || reason == "revoked:guard_thermal" {
@@ -978,6 +975,11 @@ impl Engine {
             s.c_lease = a.c.as_ref().map(|c| c.lease);
             s.request = a.req.clone();
             s.request_deadline = a.spec.effective_deadline();
+            s.request_max_deadline = a
+                .req
+                .as_ref()
+                .and_then(|r| r.max_secs)
+                .map(|m| a.started.plus_secs(m));
             s.unexpected_sleeps = a.sleep.events;
         } else {
             s.display = DisplayPolicy::MaySleep.as_str().to_string();
@@ -996,12 +998,16 @@ impl Engine {
 ///
 /// Evaluated when the toggle is clicked (not when the snapshot was published), with the
 /// session's absolute monotonic deadline from the snapshot.
+#[cfg(any(feature = "menubar", test))]
 pub fn current_request(
     orig: &Request,
-    deadline: Option<awake_core::MonoNs>,
-    now: awake_core::MonoNs,
+    deadline: Option<MonoNs>,
+    max_deadline: Option<MonoNs>,
+    now: MonoNs,
     wall_now: u64,
 ) -> Request {
+    use awake_core::session::EndRequest;
+
     let mut r = orig.clone();
     if let Some(d) = deadline {
         // Rounded down: re-applying must not add even a fraction of a second.
@@ -1024,7 +1030,10 @@ pub fn current_request(
                 r.deadline = None;
             }
         }
-        r.max_secs = r.max_secs.map(|_| left.max(60));
+        // The user may extend a timer up to --max. Keep the two clocks separate.
+        if let Some(cap) = max_deadline {
+            r.max_secs = Some((cap.since(now) / NS_PER_SEC).max(60));
+        }
     }
     r
 }

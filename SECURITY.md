@@ -1,6 +1,6 @@
 # Security
 
-`awake` installs a root daemon (`awaked`) when you use the lid-closed "block all sleep" mode, so security reports are welcome.
+Closed-lid mode requires a separately installed root daemon (`awaked`). The default setup runs as your user.
 
 Please report vulnerabilities privately through GitHub: **Security → Report a vulnerability** on this repository. Don't open a public issue for them.
 

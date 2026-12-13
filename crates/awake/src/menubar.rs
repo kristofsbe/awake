@@ -82,6 +82,29 @@ const EXTENDS: [(&str, u64); 4] = [
     ("∞", 0),
 ];
 
+// An explicit CLI --max is an absolute upper bound, even for the ∞ button.
+fn can_extend(s: &Snapshot, add: u64) -> bool {
+    s.request_deadline.is_some_and(|end| {
+        s.request_max_deadline
+            .is_none_or(|cap| add > 0 && end.plus_secs(add) <= cap)
+    })
+}
+
+fn extend_request(req: &mut Request, left: u64, add: u64) {
+    // Change only the timer. Replacing a PID/app with For would leave a
+    // combined deadline on a non-process request, which the engine rejects.
+    let limit = match add {
+        0 if req.lid == LidMode::NoSleep => Some(c_until_stopped()),
+        0 => None,
+        n => Some(EndRequest::For(left + n)),
+    };
+    if matches!(req.end, EndRequest::Pid(_) | EndRequest::App(_)) {
+        req.deadline = limit;
+    } else {
+        req.end = limit.unwrap_or(EndRequest::Indefinite);
+    }
+}
+
 pub struct State {
     h: EngineHandle,
     keep_display_on: Cell<bool>,
@@ -144,22 +167,21 @@ define_class!(
 
         #[unsafe(method(awExtend:))]
         fn aw_extend(&self, sender: Option<&AnyObject>) {
-            let add = tag_of(sender);
-            let snap = self.ivars().h.snapshot();
-            if !snap.active {
-                return;
-            }
-            match (add, snap.remaining_secs) {
-                (0, _) => self.resubmit(|r| r.end = EndRequest::Indefinite),
-                (n, Some(left)) => self.resubmit(|r| r.end = EndRequest::For(left + n)),
-                _ => {}
-            }
+            self.resubmit(Some(tag_of(sender)));
         }
 
         /// The big button: Start (from the wheels) while idle, Stop while active.
         #[unsafe(method(awPrimary:))]
         fn aw_primary(&self, _sender: Option<&AnyObject>) {
-            if self.ivars().h.snapshot().active {
+            // The session may have ended since the last panel refresh. Never
+            // turn a click on a still-visible Stop button into a new start.
+            let shown_active = PANEL.with(|p| p.borrow().as_ref()?.layout_key.get().map(|k| k.active));
+            let active = self.ivars().h.snapshot().active;
+            if shown_active != Some(active) {
+                self.refresh();
+                return;
+            }
+            if active {
                 self.stop();
                 return;
             }
@@ -362,22 +384,27 @@ impl MenuTarget {
         });
     }
 
-    /// Re-submits the active session with the current toggles, after `edit`. Everything
-    /// else is kept as it was started: the end condition (PID, app, deadline: the same
-    /// absolute time) and any custom guards from `awake start`.
-    fn resubmit(&self, edit: impl FnOnce(&mut Request)) {
+    /// Apply switches and, optionally, an extension to one snapshot of the session.
+    fn resubmit(&self, extend_by: Option<u64>) {
         let snap = self.ivars().h.snapshot();
         if snap.active
             && let Some(orig) = snap.request.as_ref()
         {
             let wall = awake_core::platform::unix_secs(std::time::SystemTime::now());
+            let now = awake_platform::clock::mono_now();
             let mut req = crate::engine::current_request(
                 orig,
                 snap.request_deadline,
-                awake_platform::clock::mono_now(),
+                snap.request_max_deadline,
+                now,
                 wall,
             );
-            edit(&mut req);
+            if let Some(add) = extend_by {
+                let Some(end) = snap.request_deadline.filter(|_| can_extend(&snap, add)) else {
+                    return;
+                };
+                extend_request(&mut req, end.secs_since(now), add);
+            }
             let lid = self.lid_mode();
             let c_pseudo = matches!(&req.end, EndRequest::Until { desc, .. } if desc.starts_with(C_UNTIL_STOPPED_DESC));
             if lid == LidMode::NoSleep && req.end == EndRequest::Indefinite {
@@ -393,7 +420,7 @@ impl MenuTarget {
     }
 
     fn reapply(&self) {
-        self.resubmit(|_| {});
+        self.resubmit(None);
     }
 
     fn toggle_panel(&self) {
@@ -658,12 +685,19 @@ fn display_line(policy: &str, info: Option<DisplayInfo>) -> String {
 /// The active session's header text, shared by the panel and the status item tooltip.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Header {
-    /// `2:05:09` or `Until stopped`.
+    /// `2:05:09`, `While running` or `Until stopped`.
     big: String,
     /// `left · ends 13:31` (`· 12h max` when "until stopped" was capped for lid-closed).
     line1: String,
     /// What the display does: `display off after 20m · locks 5m later`.
     line2: String,
+}
+
+fn watching_process(s: &Snapshot) -> bool {
+    matches!(
+        s.request.as_ref().map(|r| &r.end),
+        Some(EndRequest::Pid(_) | EndRequest::App(_))
+    )
 }
 
 fn active_header(s: &Snapshot, info: Option<DisplayInfo>) -> Option<Header> {
@@ -676,6 +710,7 @@ fn active_header(s: &Snapshot, info: Option<DisplayInfo>) -> Option<Header> {
             format!("left · ends {}", localtime::hm_string(w as i64)),
         ),
         (Some(r), None) => (countdown(r), "left".to_string()),
+        _ if watching_process(s) => ("While running".to_string(), s.end_desc.clone()),
         _ => ("Until stopped".to_string(), "no end time".to_string()),
     };
     if let Some(cap) = cap_label(&s.end_desc) {
@@ -986,7 +1021,7 @@ impl Panel {
         let gear_box = GearBox::new(mtm);
         let gear_sep = separator(mtm);
         let unreliable = NSTextField::wrappingLabelWithString(
-            &ns("Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."),
+            &ns("Lid mode unreliable. Use `awake --lid --no-sleep -t 1h` (needs awaked)."),
             mtm,
         );
         unreliable.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -1455,8 +1490,10 @@ impl Panel {
             let tip = match &header {
                 Some(h) => {
                     // `1:59:57 left · ends 14:53`, or just `until stopped`.
-                    let first = if h.line1.starts_with("left") {
+                    let first = if s.remaining_secs.is_some() {
                         format!("{} {}", h.big, h.line1)
+                    } else if watching_process(s) {
+                        h.line1.clone()
                     } else {
                         h.big.to_lowercase()
                     };
@@ -1551,7 +1588,7 @@ impl Panel {
             self.update_primary_title();
         }
         for b in &self.extends {
-            b.setEnabled(s.remaining_secs.is_some());
+            b.setEnabled(can_extend(s, b.tag() as u64));
         }
 
         // Toggles reflect the active session if there is one, else the preferences.
@@ -1573,7 +1610,7 @@ impl Panel {
         let c_tip = ns(if s.daemon_installed {
             "Keeps the Mac awake with the lid closed (mechanism C via awaked)"
         } else {
-            "Install the daemon first: sudo awake daemon install"
+            "From the awake source folder, run scripts/install-daemon.sh first"
         });
         self.lid_c.sw.setToolTip(Some(&c_tip));
         self.lid_c.label.setToolTip(Some(&c_tip));
@@ -1715,6 +1752,66 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extending_a_process_session_preserves_its_target_and_guards() {
+        use awake_core::{MonoNs, session::build_spec};
+        let now = MonoNs::from_secs(100);
+        for target in [EndRequest::Pid(42), EndRequest::App("Safari".into())] {
+            let original = Request {
+                end: target.clone(),
+                deadline: Some(EndRequest::For(600)),
+                min_battery: Some(40),
+                max_secs: Some(1800),
+                ..Default::default()
+            };
+            let snap = Snapshot {
+                request_deadline: Some(now.plus_secs(540)),
+                request_max_deadline: Some(now.plus_secs(1740)),
+                ..Default::default()
+            };
+            assert!(can_extend(&snap, 900));
+            assert!(!can_extend(&snap, 1800));
+            assert!(!can_extend(&snap, 0));
+            let mut req = crate::engine::current_request(
+                &original,
+                snap.request_deadline,
+                snap.request_max_deadline,
+                now,
+                1000,
+            );
+            extend_request(&mut req, 540, 900);
+            let spec = build_spec(&req, now, 1000).unwrap();
+            assert_eq!(spec.effective_deadline(), Some(now.plus_secs(1440)));
+            assert_eq!(spec.guards.max_secs, Some(1740));
+            assert_eq!(spec.guards.min_battery_pct, Some(40));
+            assert_eq!(req.end, target);
+
+            req.max_secs = None;
+            extend_request(&mut req, 1440, 0);
+            assert_eq!(req.end, target);
+            assert_eq!(
+                build_spec(&req, now, 1000).unwrap().effective_deadline(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn untimed_process_header_names_the_target() {
+        let s = Snapshot {
+            active: true,
+            request: Some(Request {
+                end: EndRequest::App("Safari".into()),
+                ..Default::default()
+            }),
+            end_desc: "while Safari runs".into(),
+            ..Default::default()
+        };
+        let header = active_header(&s, None).unwrap();
+        assert_eq!(header.big, "While running");
+        assert_eq!(header.line1, "while Safari runs");
+    }
 
     #[test]
     fn parses_display_sleep() {

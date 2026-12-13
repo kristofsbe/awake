@@ -17,11 +17,11 @@ A small, fail-safe, mostly-Rust macOS keep-awake utility: a CLI, a native menu b
 | Binaries | `awake` (CLI, user agent, menu bar, watchdog) and `awaked` (optional root daemon). All Rust. |
 | Keep awake, display may sleep | Mechanism **A**: IOPM assertion `PreventUserIdleSystemSleep`. No root needed. Released automatically when the owner process dies, and also through a renewable timeout if the owner hangs. |
 | Turn the display off now | `/usr/bin/pmset displaysleepnow`, run from the GUI session. No root needed. |
-| Lid closed (default) | Mechanism **B**: the unprivileged IOPMrootDomain selector 12 (`kPMSetClamshellSleepState`), re-asserted every second. Kernel emergency sleep keeps working. **B only ships if the P0 hardware test passes.** |
+| Lid closed (experimental) | Mechanism **B**: the unprivileged IOPMrootDomain selector 12 (`kPMSetClamshellSleepState`), re-asserted every second. Kernel emergency sleep keeps working. **Disabled in standard builds** after the [charger test failed](p0-results.md). |
 | Lid closed (explicit opt-in) | Mechanism **C**: `SleepDisabled` via `/usr/bin/pmset -a disablesleep 1`, only through `awaked`, with a lease, guards, a durable marker, recovery at every daemon start, and a watchdog. |
 | Never | Silent fallback from B to C, sudoers rules, network listeners, indefinite C sessions, private entitlements. |
 | Dependencies | `libc` everywhere. `objc2`, `objc2-foundation` and `objc2-app-kit` only in the menu bar feature. Nothing else. |
-| Hosts | Build and integration tests on any Apple Silicon Mac. Lid, battery and charger acceptance on an Apple Silicon MacBook, with a human present. Linux cannot build this project. |
+| Hosts | Build and integration tests on any Apple Silicon Mac. Lid, battery and charger acceptance on an Apple Silicon MacBook, with a human present. The portable core tests run on Linux. The binaries require macOS to link and run. |
 
 ![Architecture](diagrams/architecture.svg)
 
@@ -346,7 +346,7 @@ Only via `awaked`. The client holds A itself plus one lease over `awaked.sock`, 
 
 ### 7.3 Escalation policy
 - **No automatic B → C fallback.**
-- If B is unavailable or `lid_reliability == Unreliable`, the status line and menu show: **"Lid mode unreliable. Use `awake --lid --no-sleep` (needs awaked)."**
+- If B is unavailable or `lid_reliability == Unreliable`, the status line and menu show: **"Lid mode unreliable. Use `awake --lid --no-sleep -t 1h` (needs awaked)."**
 - `awake doctor` explains the reason.
 
 ---
@@ -368,7 +368,7 @@ Only via `awaked`. The client holds A itself plus one lease over `awaked.sock`, 
 | `/var/run/awake/awaked.sock` | allowed_uid:wheel 0600 (plus `getpeereid` check at accept) |
 | `/Library/Logs/awake/awaked.log` (truncated at 1 MiB) | root:wheel 0644 |
 
-**Installer** (`sudo awake daemon install`, or `scripts/install-daemon.sh`):
+**Installer** (`sudo ./target/release/awake daemon install`, or `scripts/install-daemon.sh`):
 1. Resolve `allowed_uid` from `--uid N`, else from `SUDO_UID`. Refuse 0.
 2. Create missing directories with `install -d -o root -g wheel -m 0755`.
 3. Verify that every ancestor of the binary, plist and config paths is root-owned, not group-writable or world-writable, and not a symlink.
@@ -511,7 +511,7 @@ awake agent --headless
 awake watchdog                       one-shot B orphan cleanup (LaunchAgent)
 awake setup | awake unsetup          install/remove the user LaunchAgents (watchdog; menubar login item with --login)
 awake doctor                         diagnostics + suggested commands (no automatic fixes)
-sudo awake daemon install [--uid N] | uninstall | status
+sudo ./target/release/awake daemon install [--uid N] | uninstall | status
 awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisabled     (dev probes; print raw values)
 ```
 
@@ -587,7 +587,7 @@ Lid closed: block all sleep        ( )      (C; disabled if the daemon is missin
 
 - Wheels (`wheel.rs`): five visible values, the selection in a band; precise (trackpad) scrolling steps every 14 pt, a mouse wheel one step per notch; values wrap. *For*: 0–23 h and 0–55 min in 5-minute steps. *Until*: defaults to one hour from now, rounded to 5 minutes, and resolves with `resolve_local_hm` like `--until`.
 - Presets switch to *For* and set the wheels; the matching preset is highlighted (accent bezel). `∞` fades the wheels and the button starts "until stopped"; stepping a wheel or switching to *Until* clears it.
-- `∞` while C is on ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the header says e.g. "left · ends 00:47 · 12h max". Extend buttons re-submit the session as `For(remaining + n)` (`∞`: until stopped), keeping the other request fields.
+- `∞` while C is on ⇒ C uses the daemon cap (12 h, or `max_session_hours` if lower), and the header says e.g. "left · ends 00:47 · 12h max". Extensions use the time left on the monotonic clock. For a PID or app session, they change the timer and keep watching the original process. With the lid open, ∞ removes the timer while retaining the process condition. An explicit `--max` disables ∞ and extensions that would exceed the original cap.
 
 ---
 

@@ -21,7 +21,7 @@ USAGE
   awake watchdog                                    one-shot B orphan cleanup (LaunchAgent)
   awake setup [--login] | awake unsetup             install/remove the user LaunchAgents
   awake doctor                                      diagnostics + suggested fix commands
-  sudo awake daemon install [--uid N] | uninstall | status
+  sudo ./target/release/awake daemon install [--uid N] | uninstall | status
   awake probe clamshell [--set 0|1] | thermal [--watch] | power | lid | sleepdisabled
 
 END       -t, --for DURATION     90s | 45m | 4h | 1h30m | 2d   (max 7d without --lid)
@@ -31,7 +31,7 @@ END       -t, --for DURATION     90s | 45m | 4h | 1h30m | 2d   (max 7d without -
           (none)                 indefinite (capped at 12h with --lid)
           one of -t/--until may be combined with one of -w/--app/--: whichever ends first
 DISPLAY   --display-off | --display-on       default: display may sleep
-LID       --lid                  keep awake with the lid closed (mechanism B)
+LID       --lid                  experimental lid mode (disabled in standard builds)
           --lid --no-sleep       block all sleep via awaked (mechanism C; needs -t/--until)
 GUARDS    --min-battery PCT   --thermal-cutoff heavy|trapping   --max DURATION
 OTHER     -q, --quiet   -h, --help   -V, --version
@@ -384,7 +384,7 @@ pub fn parse(args: &[OsString]) -> Result<Command> {
                 ["uninstall"] => Ok(Command::Daemon(DaemonCmd::Uninstall)),
                 ["status"] => Ok(Command::Daemon(DaemonCmd::Status)),
                 _ => Err(Error::usage(
-                    "usage: sudo awake daemon install [--uid N] | uninstall | status",
+                    "usage: sudo ./target/release/awake daemon install [--uid N] | uninstall | status",
                 )),
             }
         }
